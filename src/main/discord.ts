@@ -145,7 +145,8 @@ export class DiscordPresence {
         activity.endTimestamp = Math.floor((start + state.duration * 1000) / 1000);
       }
 
-      if (config.showButton && extras.trackUrl) {
+      // The button opens Apple Music, so it only fits Apple Music listening.
+      if (config.showButton && extras.trackUrl && state.source !== "spotify") {
         activity.buttons = [{ label: "Play on Apple Music", url: extras.trackUrl }];
       }
 
@@ -168,7 +169,7 @@ function render(template: string, state: NowPlaying): string {
     .replace(/\{track\}/g, state.track || "")
     .replace(/\{artist\}/g, state.artist || "")
     .replace(/\{album\}/g, state.album || "")
-    .replace(/\{player\}/g, "Apple Music")
+    .replace(/\{player\}/g, state.source === "spotify" ? "Spotify" : "Apple Music")
     .trim();
 }
 

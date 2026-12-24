@@ -10,6 +10,21 @@ export function norm(s: string): string {
     .replace(/[^a-z0-9]/g, "");
 }
 
+/**
+ * Spotify names versions after a dash: "Song - 2011 Remaster", "Song - Live",
+ * "Song - Radio Edit". Lyrics and catalog lookups need the plain title, so
+ * trailing dash-suffixes that describe a version are dropped. A dash suffix
+ * that doesn't look like a version ("Song - Part 2") is kept.
+ */
+const VERSION_SUFFIX =
+  /\s+-\s+(?:[^-]*\b(?:remaster(?:ed)?|remix|mix|version|edit|live|mono|stereo|acoustic|demo|bonus|deluxe|explicit|clean|instrumental|sped up|slowed|recorded at|from ".*"|from the)\b[^-]*|feat\.?[^-]*|with [^-]*|\d{4})$/i;
+
+export function cleanTitle(title: string): string {
+  let t = title;
+  for (let i = 0; i < 3 && VERSION_SUFFIX.test(t); i++) t = t.replace(VERSION_SUFFIX, "");
+  return t.trim() || title;
+}
+
 /** Parentheticals that describe a version rather than name the song. */
 const QUALIFIER =
   /^(feat|ft|with|prod|remaster|remix|version|edit|explicit|clean|live|bonus|deluxe|demo|acoustic|original|radio|extended|sped|slowed|mono|stereo|v\d|\d{4})/;

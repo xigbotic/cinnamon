@@ -79,8 +79,12 @@ export function resolveSidecar(pythonPath: string): {
     const exe = join(process.resourcesPath, "sidecar", "smtc_helper.exe");
     return { command: exe, args: [] };
   }
-  // Dev: prefer the compiled exe if it's been built, else run via Python.
   const appRoot = app.getAppPath();
+  // Dev/testing: run another helper script, e.g. one that fakes Spotify
+  // playback, without touching the real one.
+  const override = process.env.CINNAMON_SIDECAR;
+  if (override) return { command: pythonPath, args: [override] };
+  // Dev: prefer the compiled exe if it's been built, else run via Python.
   const exe = join(appRoot, "resources", "sidecar", "smtc_helper.exe");
   if (existsSync(exe)) return { command: exe, args: [] };
   return { command: pythonPath, args: [join(appRoot, "sidecar", "smtc_helper.py")] };

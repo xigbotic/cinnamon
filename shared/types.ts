@@ -1,7 +1,13 @@
 // Shared contract across the sidecar <-> main <-> renderer boundary.
 
+export type PlayerSource = "apple" | "spotify";
+
 export interface NowPlaying {
   playing: boolean;
+  /** Which app is playing; absent when nothing is. */
+  source?: PlayerSource | null;
+  /** The player accepts jumping to a position (click-a-lyric to seek). */
+  canSeek?: boolean;
   track: string | null;
   artist?: string;
   album?: string;
@@ -28,7 +34,9 @@ export type TransportCommand =
   | { cmd: "pause" }
   | { cmd: "next" }
   | { cmd: "prev" }
-  | { cmd: "seek"; position: number };
+  | { cmd: "seek"; position: number }
+  // Not a transport action: tells the helper which player to follow.
+  | { cmd: "source"; source: Prefs["playerSource"] };
 
 // ---- Scrobbling (Last.fm) ----
 
@@ -170,6 +178,12 @@ export interface Prefs {
   immLayout: "full" | "player" | "minimal";
   captionPos: "tl" | "tr" | "bl" | "br";
   vizCycle: "off" | "track" | "album";
+  /** Starred visualizers. */
+  vizFavourites: string[];
+  /** What the arrows and auto-switch go through. Favourites needs two stars; until then it means all. */
+  vizPool: "favourites" | "all";
+  /** Softens beat flashes and spaces out lightning and fireworks. */
+  vizCalm: boolean;
   onboarded: boolean;
   hotkeys: boolean;
   floatingLyrics: boolean;
@@ -177,6 +191,12 @@ export interface Prefs {
   floatingSize: "s" | "m" | "l";
   karaoke: boolean;
   notifyTrack: boolean;
+  /** Which player to follow; "auto" follows whichever is playing. */
+  playerSource: "auto" | "apple" | "spotify";
+  /** Off by default: Spotify can scrobble to Last.fm itself. */
+  scrobbleSpotify: boolean;
+  /** Off by default: Discord shows Spotify activity natively. */
+  discordSpotify: boolean;
 }
 
 /** Snapshot the renderer adds to the diagnostics report. */

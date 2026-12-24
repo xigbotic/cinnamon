@@ -1,11 +1,12 @@
 import { FRAGMENTS, VERTEX } from "./shaders";
 import { BINS } from "./audio";
+import { ART_SIZE } from "./palette";
 import type { AudioFrame, RGB } from "./types";
 
 const UNIFORMS = [
-  "u_res", "u_time", "u_bass", "u_mid", "u_treble", "u_energy", "u_beat",
+  "u_res", "u_time", "u_flow", "u_bass", "u_mid", "u_treble", "u_energy", "u_beat",
   "u_p0", "u_p1", "u_p2", "u_p3", "u_focus", "u_prot", "u_protS",
-  "u_feather", "u_intensity", "u_oct", "u_spec",
+  "u_feather", "u_intensity", "u_oct", "u_spec", "u_rip", "u_art", "u_artMix",
 ] as const;
 
 interface Program {
@@ -18,7 +19,12 @@ export interface GLInput {
   mode: string;
   frame: AudioFrame;
   pal: RGB[];
+  /** The cover in miniature, ART_SIZE squared RGBA 0..255, and how strongly to show it (0..1). */
+  art: Float32Array;
+  artMix: number;
   time: number;
+  /** Like time, but runs faster when the music is louder (see Visualizer.flow). */
+  flow: number;
   /** Canvas-pixel focus, already flipped to GL's bottom-left origin. */
   focus: { x: number; y: number; r: number };
   /** Canvas-pixel rects [x0, y0, x1, y1], GL origin, plus strength. */
@@ -26,16 +32,44 @@ export interface GLInput {
   feather: number;
   intensity: number;
   octaves: number;
+  /** Recent beats, 4 floats each: angle, distance from the focus (in focus radii), age in seconds, strength. */
+  ripples: Float32Array;
 }
 
-/** Shader-based renderer. `ok` is false if WebGL is unavailable. */
+/** A program on its way: compiled and linked, not yet asked how that went. */
+interface Build {
+  prog: WebGLProgram;
+  fs: WebGLShader;
+  /** When it was started (ms). */
+  at: number;
+}
+
+/**
+ * Without KHR_parallel_shader_compile, how long a build is left before it's asked
+ * how it went. The compile still runs in the browser's GPU process meanwhile, so
+ * asking later waits for less of it.
+ */
+const BUILD_GRACE_MS = 50;
+
+/** Where a mode's program is: ready to draw, still building, or failed (or the context is lost). */
+export type ProgramStatus = "ready" | "building" | "failed";
+
+/**
+ * Shader-based renderer. `ok` is false if WebGL is unavailable.
+ */
 export class GLRenderer {
   readonly ok: boolean;
   private gl: WebGLRenderingContext | null = null;
   private buffer: WebGLBuffer | null = null;
   private tex: WebGLTexture | null = null;
   private specBytes = new Uint8Array(BINS);
+  private artTex: WebGLTexture | null = null;
+  private artBytes = new Uint8Array(ART_SIZE * ART_SIZE * 4);
   private programs = new Map<string, Program | null>();
+  private builds = new Map<string, Build>();
+  /** The vertex shader every mode shares, compiled once. */
+  private vertex: WebGLShader | null = null;
+  private parallel: KHR_parallel_shader_compile | null = null;
 
   /** When the context was lost (ms timestamp), or 0 while healthy. */
   lostAt = 0;
@@ -63,13 +97,20 @@ export class GLRenderer {
     canvas.addEventListener("webglcontextlost", (e) => {
       e.preventDefault();
       this.lostAt = performance.now();
-      this.programs.clear(); // every GL object died with the context
+      this.forget();
     });
     canvas.addEventListener("webglcontextrestored", () => {
       this.lostAt = 0;
-      this.programs.clear();
+      this.forget();
       this.initResources();
     });
+  }
+
+  /** Every GL object died with the context. */
+  private forget() {
+    this.programs.clear();
+    this.builds.clear();
+    this.vertex = null;
   }
 
   private initResources(): boolean {
@@ -88,6 +129,15 @@ export class GLRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+
+    this.artTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.artTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, ART_SIZE, ART_SIZE, 0, gl.RGBA, gl.UNSIGNED_BYTE, this.artBytes);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.parallel = gl.getExtension("KHR_parallel_shader_compile");
     return true;
   }
 
@@ -95,15 +145,37 @@ export class GLRenderer {
     return this.lostAt !== 0 || !!this.gl?.isContextLost();
   }
 
-  /** True once a mode's shader has compiled; false if it failed or the context is lost. */
-  supports(mode: string): boolean {
-    return this.ok && !this.lost && this.program(mode) !== null;
+  /**
+   * Where a mode's program is; asking starts building it. Nothing waits on the
+   * build: the shader compiles on the GPU's side while frames go on, and is only
+   * asked how it went once it's done. Asking straight away, as this used to,
+   * held the page still for the whole compile - a long one for a big shader.
+   */
+  status(mode: string): ProgramStatus {
+    if (!this.ok || this.lost) return "failed";
+    const built = this.programs.get(mode);
+    if (built !== undefined) return built ? "ready" : "failed";
+    const build = this.builds.get(mode) ?? this.startBuild(mode);
+    if (!build) {
+      this.programs.set(mode, null);
+      return "failed";
+    }
+    const done = this.parallel
+      ? this.gl!.getProgramParameter(build.prog, this.parallel.COMPLETION_STATUS_KHR)
+      : performance.now() - build.at >= BUILD_GRACE_MS;
+    if (!done) return "building";
+    this.builds.delete(mode);
+    const program = this.finish(build);
+    this.programs.set(mode, program);
+    return program ? "ready" : "failed";
   }
 
   resize(scale: number): boolean {
-    const w = Math.max(1, Math.floor(this.canvas.clientWidth * scale));
-    const h = Math.max(1, Math.floor(this.canvas.clientHeight * scale));
-    if (this.canvas.clientWidth === 0 || this.canvas.clientHeight === 0) return false;
+    const width = this.canvas.clientWidth;
+    const height = this.canvas.clientHeight;
+    if (width === 0 || height === 0) return false;
+    const w = Math.max(1, Math.floor(width * scale));
+    const h = Math.max(1, Math.floor(height * scale));
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w;
       this.canvas.height = h;
@@ -118,54 +190,70 @@ export class GLRenderer {
     gl.clear(gl.COLOR_BUFFER_BIT);
   }
 
-  private compile(type: number, src: string): WebGLShader | null {
+  /**
+   * Releases the context. Browsers cap live WebGL contexts (~16), so one being
+   * replaced has to let go explicitly.
+   */
+  dispose() {
+    const gl = this.gl;
+    if (!gl) return;
+    this.gl = null;
+    this.forget();
+    gl.getExtension("WEBGL_lose_context")?.loseContext();
+  }
+
+  private shader(type: number, src: string): WebGLShader | null {
     const gl = this.gl!;
     const sh = gl.createShader(type);
     if (!sh) return null;
     gl.shaderSource(sh, src);
     gl.compileShader(sh);
-    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
-      console.warn("[viz] shader compile error:", gl.getShaderInfoLog(sh));
-      gl.deleteShader(sh);
-      return null;
-    }
     return sh;
   }
 
-  private program(mode: string): Program | null {
-    if (this.programs.has(mode)) return this.programs.get(mode)!;
+  /** Compiles and links a mode's program without asking how it went (see status). */
+  private startBuild(mode: string): Build | null {
     const gl = this.gl;
     const frag = FRAGMENTS[mode];
-    let result: Program | null = null;
-    if (gl && frag) {
-      const vs = this.compile(gl.VERTEX_SHADER, VERTEX);
-      const fs = this.compile(gl.FRAGMENT_SHADER, frag);
-      if (vs && fs) {
-        const prog = gl.createProgram()!;
-        gl.attachShader(prog, vs);
-        gl.attachShader(prog, fs);
-        gl.linkProgram(prog);
-        if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
-          const loc = {} as Program["loc"];
-          for (const u of UNIFORMS) {
-            // Arrays resolve via their first element.
-            loc[u] = gl.getUniformLocation(prog, u === "u_prot" || u === "u_protS" ? `${u}[0]` : u);
-          }
-          result = { prog, aPos: gl.getAttribLocation(prog, "a_pos"), loc };
-        } else {
-          console.warn("[viz] program link error:", gl.getProgramInfoLog(prog));
-        }
-      }
-    }
-    this.programs.set(mode, result);
-    return result;
+    if (!gl || !frag) return null;
+    this.vertex ??= this.shader(gl.VERTEX_SHADER, VERTEX);
+    const fs = this.shader(gl.FRAGMENT_SHADER, frag);
+    const prog = gl.createProgram();
+    if (!this.vertex || !fs || !prog) return null;
+    gl.attachShader(prog, this.vertex);
+    gl.attachShader(prog, fs);
+    gl.linkProgram(prog);
+    const build = { prog, fs, at: performance.now() };
+    this.builds.set(mode, build);
+    return build;
   }
 
-  render(input: GLInput) {
+  /** A finished build's program and where its inputs are, or null with the reason logged. */
+  private finish({ prog, fs }: Build): Program | null {
+    const gl = this.gl!;
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      const broken = [this.vertex!, fs].find((sh) => !gl.getShaderParameter(sh, gl.COMPILE_STATUS));
+      if (broken) console.warn("[viz] shader compile error:", gl.getShaderInfoLog(broken));
+      else console.warn("[viz] program link error:", gl.getProgramInfoLog(prog));
+      gl.deleteProgram(prog);
+      gl.deleteShader(fs);
+      return null;
+    }
+    // Kept by the program for as long as it lives.
+    gl.deleteShader(fs);
+    const loc = {} as Program["loc"];
+    for (const u of UNIFORMS) {
+      // Arrays resolve via their first element.
+      loc[u] = gl.getUniformLocation(prog, u === "u_prot" || u === "u_protS" || u === "u_rip" ? `${u}[0]` : u);
+    }
+    return { prog, aPos: gl.getAttribLocation(prog, "a_pos"), loc };
+  }
+
+  /** Draws a frame of a mode whose program is ready (see status). False when it isn't, the canvas left as it was. */
+  render(input: GLInput): boolean {
     const gl = this.gl;
-    if (!gl) return;
-    const p = this.program(input.mode);
-    if (!p) return;
+    const p = this.programs.get(input.mode);
+    if (!gl || !p) return false;
 
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.clearColor(0, 0, 0, 0);
@@ -181,6 +269,7 @@ export class GLRenderer {
     const L = p.loc;
     gl.uniform2f(L.u_res, this.canvas.width, this.canvas.height);
     gl.uniform1f(L.u_time, input.time);
+    gl.uniform1f(L.u_flow, input.flow);
     gl.uniform1f(L.u_bass, f.bass);
     gl.uniform1f(L.u_mid, f.mid);
     gl.uniform1f(L.u_treble, f.treble);
@@ -206,10 +295,20 @@ export class GLRenderer {
     gl.uniform1f(L.u_intensity, input.intensity);
     gl.uniform1i(L.u_oct, input.octaves);
     gl.uniform1i(L.u_spec, 0);
+    if (L.u_rip) gl.uniform4fv(L.u_rip, input.ripples); // only the modes that declare it
+    if (L.u_art) {
+      this.artBytes.set(input.art);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.artTex);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, ART_SIZE, ART_SIZE, gl.RGBA, gl.UNSIGNED_BYTE, this.artBytes);
+      gl.uniform1i(L.u_art, 1);
+      gl.uniform1f(L.u_artMix, input.artMix);
+    }
 
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     gl.enableVertexAttribArray(p.aPos);
     gl.vertexAttribPointer(p.aPos, 2, gl.FLOAT, false, 0, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+    return true;
   }
 }

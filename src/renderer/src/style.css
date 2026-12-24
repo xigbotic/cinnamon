@@ -670,6 +670,58 @@ body {
   cursor: pointer;
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
+.viz-item {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+}
+.viz-item .viz-opt:not(:only-child) {
+  padding-inline: 26px;
+}
+.viz-star {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  width: 22px;
+  height: 22px;
+  padding: 4px;
+  transform: translateY(-50%);
+  border: none;
+  background: none;
+  color: var(--text-faint);
+  cursor: pointer;
+  opacity: 0.55;
+  transition: opacity 0.15s, color 0.15s;
+}
+.viz-star svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.viz-star path,
+.imm-star path {
+  fill: none;
+}
+.viz-star:hover,
+.viz-star.on {
+  opacity: 1;
+}
+.viz-star.on {
+  color: var(--accent);
+}
+.viz-star.on path,
+.imm-star.on path {
+  fill: currentColor;
+}
+.viz-opt.selected + .viz-star {
+  color: var(--on-accent);
+}
+.imm-star.on {
+  color: var(--accent);
+}
+.imm-star:disabled {
+  opacity: 0.35;
+}
 .viz-opt:hover {
   color: var(--text);
 }
@@ -896,6 +948,79 @@ body {
   letter-spacing: 0.1em;
   text-transform: uppercase;
   color: var(--text);
+}
+.imm-pool {
+  position: relative;
+}
+.imm-pool-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  min-width: 102px;
+  height: 36px;
+  padding: 0 9px 0 11px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.imm-pool-btn:hover,
+.imm-pool-btn[aria-expanded="true"] {
+  background: #ffffff14;
+  color: var(--text);
+}
+.imm-pool-btn svg {
+  width: 13px;
+  height: 13px;
+}
+/* Nearly solid: a blur inside the toolbar's own blur wouldn't reach the visualizer. */
+.imm-pool-menu {
+  position: absolute;
+  top: calc(100% + 10px);
+  right: 0;
+  min-width: 190px;
+  padding: 5px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--card) 94%, transparent);
+  border: 1px solid #ffffff1a;
+  box-shadow: 0 12px 32px #00000066;
+}
+.imm-pool-menu button {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 9px 11px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+.imm-pool-menu button span {
+  color: var(--text-dim);
+}
+.imm-pool-menu button:hover:not(:disabled),
+.imm-pool-menu button:focus-visible {
+  background: #ffffff14;
+  outline: none;
+}
+.imm-pool-menu button[aria-checked="true"] {
+  color: var(--accent);
+  font-weight: 700;
+}
+.imm-pool-menu button:disabled {
+  color: var(--text-dim);
+  cursor: default;
 }
 .imm-sep {
   width: 1px;
@@ -1810,4 +1935,20 @@ body {
 }
 .share-start {
   margin-left: 0;
+}
+
+/* ---- music source ---- */
+.search-note {
+  margin: -4px 4px 10px;
+}
+
+/* ---- click a lyric to jump there ---- */
+.lyrics.seekable:not(.sharing) .lyric-line:not(.plain),
+.imm-lyrics.seekable .lyric-line:not(.plain) {
+  cursor: pointer;
+  border-radius: 10px;
+}
+.lyrics.seekable:not(.sharing) .lyric-line:not(.plain):not(.active):hover,
+.imm-lyrics.seekable .lyric-line:not(.plain):not(.active):hover {
+  color: color-mix(in srgb, var(--text) 60%, transparent);
 }

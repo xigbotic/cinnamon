@@ -1,8 +1,9 @@
 import { AudioEngine, listAudioInputs, type Boost } from "./audio";
+import { Calmer } from "./calm";
 import { Canvas2DRenderer, type PxRect } from "./canvas2d";
 import { GLRenderer } from "./gl";
-import { extractPalette, paletteFromAccent, parseColor } from "./palette";
-import { QUALITY, type Quality, type RGB, type VizLayout } from "./types";
+import { ART_SIZE, extractPalette, paletteFromAccent, parseColor, sampleArtwork } from "./palette";
+import { QUALITY, type AudioFrame, type Quality, type RGB, type VizLayout, type VizRect } from "./types";
 
 export { listAudioInputs };
 export type { Boost, Quality, VizLayout };
@@ -10,7 +11,7 @@ export type { Boost, Quality, VizLayout };
 export interface VisualizerOption {
   id: string;
   name: string;
-  group: "ambient" | "spectrum" | "shader";
+  group: "ambient" | "spectrum" | "console" | "abstract" | "nature";
   engine: "2d" | "gl";
 }
 
@@ -26,11 +27,34 @@ export const VISUALIZERS: VisualizerOption[] = [
   { id: "spiral", name: "Spiral", group: "spectrum", engine: "2d" },
   { id: "notes", name: "Notes", group: "spectrum", engine: "2d" },
   { id: "lissajous", name: "Lissajous", group: "spectrum", engine: "2d" },
-  { id: "nebula", name: "Nebula", group: "shader", engine: "gl" },
-  { id: "silk", name: "Silk", group: "shader", engine: "gl" },
-  { id: "halo", name: "Halo", group: "shader", engine: "gl" },
-  { id: "vortex", name: "Vortex", group: "shader", engine: "gl" },
-  { id: "gooey", name: "Gooey", group: "shader", engine: "gl" },
+  { id: "ridges", name: "Ridgelines", group: "spectrum", engine: "2d" },
+  { id: "ps2", name: "PS2 Startup", group: "console", engine: "gl" },
+  { id: "xmb", name: "PS3 XMB Wave", group: "console", engine: "gl" },
+  { id: "ps4", name: "PS4 Waves", group: "console", engine: "gl" },
+  { id: "ps5", name: "PS5 Welcome", group: "console", engine: "gl" },
+  { id: "nebula", name: "Nebula", group: "abstract", engine: "gl" },
+  { id: "silk", name: "Silk", group: "abstract", engine: "gl" },
+  { id: "halo", name: "Halo", group: "abstract", engine: "gl" },
+  { id: "corona", name: "Corona", group: "abstract", engine: "gl" },
+  { id: "ripples", name: "Ripples", group: "abstract", engine: "gl" },
+  { id: "vortex", name: "Vortex", group: "abstract", engine: "gl" },
+  { id: "gooey", name: "Gooey", group: "abstract", engine: "gl" },
+  { id: "ferro", name: "Ferrofluid", group: "abstract", engine: "gl" },
+  { id: "kaleido", name: "Kaleidoscope", group: "abstract", engine: "gl" },
+  { id: "hive", name: "Hive", group: "abstract", engine: "gl" },
+  { id: "lasers", name: "Lasers", group: "abstract", engine: "gl" },
+  { id: "vinyl", name: "Vinyl", group: "abstract", engine: "gl" },
+  { id: "matrix", name: "Digital Rain", group: "abstract", engine: "gl" },
+  { id: "sonar", name: "Sonar", group: "abstract", engine: "gl" },
+  { id: "northern", name: "Northern Lights", group: "nature", engine: "gl" },
+  { id: "deepsea", name: "Deep Sea", group: "nature", engine: "gl" },
+  { id: "rain", name: "Rain", group: "nature", engine: "gl" },
+  { id: "lightning", name: "Lightning", group: "nature", engine: "gl" },
+  { id: "storm", name: "Storm", group: "nature", engine: "gl" },
+  { id: "embers", name: "Embers", group: "nature", engine: "gl" },
+  { id: "fireworks", name: "Fireworks", group: "nature", engine: "gl" },
+  { id: "warp", name: "Warp", group: "nature", engine: "gl" },
+  { id: "blackhole", name: "Black Hole", group: "nature", engine: "gl" },
 ];
 
 /** Maps retired/unknown ids onto a current mode. */
@@ -41,6 +65,16 @@ export function normalizeMode(id: string): string {
 
 const LAYOUT_REFRESH_MS = 100;
 const GL_RESTORE_TIMEOUT_MS = 3000;
+/** Beats remembered for the beat-driven shaders (matches the u_rip array size). */
+const RIPPLE_SLOTS = 8;
+/** Seconds a beat is kept; the shaders have faded it out well before this. */
+const RIPPLE_LIFE = 4;
+/** Seconds without a beat before a softer one falls on its own. */
+const RIPPLE_LULL = 1.1;
+/** With flashing reduced: seconds between remembered beats, how strong they get, and how long they take to appear. */
+const CALM_GAP = 1.5;
+const CALM_STRENGTH = 0.45;
+const CALM_RISE = 0.4;
 
 export class Visualizer {
   private audio = new AudioEngine();
@@ -54,16 +88,33 @@ export class Visualizer {
   private raf = 0;
   private lastFrame = 0;
   private time = 0;
+  /**
+   * A clock that runs faster when the music is louder. Shaders only see one
+   * frame, so a speed that follows the audio has to be integrated here:
+   * scaling time by the energy instead would jump things back and forth.
+   */
+  private flow = 0;
+  private prevBeat = 0;
+  private drops: { born: number; angle: number; dist: number; strength: number }[] = [];
+  private ripples = new Float32Array(RIPPLE_SLOTS * 4);
 
   private accentPal: RGB[] = paletteFromAccent({ r: 224, g: 89, b: 47 });
   private artPal: RGB[] | null = null;
+  /** The current cover in miniature (see sampleArtwork), what's shown of it, and how strongly. */
+  private artThumb: Uint8ClampedArray | null = null;
+  private art = new Float32Array(ART_SIZE * ART_SIZE * 4);
+  private artMix = 0;
   private usePalette = true;
+  private calm = false;
+  private calmer = new Calmer();
   private pal: RGB[] = this.accentPal.map((c) => ({ ...c }));
   private artToken = 0;
 
   private layoutProvider: (() => VizLayout) | null = null;
   private layout: VizLayout = { focus: null, protect: [], intensity: 1 };
   private layoutAt = 0;
+  /** The layout's protected regions as drawn, easing toward where they should be. */
+  private shades: VizRect[] = [];
 
   constructor(canvas2d: HTMLCanvasElement, canvasGl: HTMLCanvasElement) {
     this.c2d = new Canvas2DRenderer(canvas2d);
@@ -131,6 +182,12 @@ export class Visualizer {
     this.usePalette = on;
   }
 
+  /** Reduces flashing (see Calmer and trackRipples). */
+  setCalm(on: boolean) {
+    this.calm = on;
+    this.calmer.reset();
+  }
+
   /** Follows the live --accent (used when artwork colours are off/unavailable). */
   syncAccent() {
     const v = getComputedStyle(document.documentElement).getPropertyValue("--accent");
@@ -140,8 +197,10 @@ export class Visualizer {
   /** Extracts a palette from new artwork; stale results for old tracks are dropped. */
   async setArtwork(url: string) {
     const token = ++this.artToken;
-    const pal = url ? await extractPalette(url) : null;
-    if (token === this.artToken) this.artPal = pal;
+    const [pal, thumb] = url ? await Promise.all([extractPalette(url), sampleArtwork(url)]) : [null, null];
+    if (token !== this.artToken) return;
+    this.artPal = pal;
+    this.artThumb = thumb;
   }
 
   start() {
@@ -164,6 +223,7 @@ export class Visualizer {
     const old = this.gl.canvas;
     const fresh = old.cloneNode(false) as HTMLCanvasElement;
     old.replaceWith(fresh);
+    this.gl.dispose();
     this.gl = new GLRenderer(fresh);
     console.warn("[viz] WebGL context not restored, recreated canvas");
   }
@@ -177,6 +237,13 @@ export class Visualizer {
   private stepPalette(dt: number) {
     const target = this.usePalette && this.artPal ? this.artPal : this.accentPal;
     const k = 1 - Math.exp(-dt * 2.5);
+    const thumb = this.usePalette ? this.artThumb : null;
+    if (thumb) {
+      // Nothing of the old cover is showing: start on the new one.
+      const step = this.artMix < 0.01 ? 1 : k;
+      for (let i = 0; i < this.art.length; i++) this.art[i] += (thumb[i] - this.art[i]) * step;
+    }
+    this.artMix += ((thumb ? 1 : 0) - this.artMix) * k;
     for (let i = 0; i < this.pal.length; i++) {
       const t = target[i % target.length];
       const c = this.pal[i];
@@ -184,6 +251,59 @@ export class Visualizer {
       c.g += (t.g - c.g) * k;
       c.b += (t.b - c.b) * k;
     }
+  }
+
+  /** Fades text shading in and out and slides it after its text, so it never snaps. */
+  private easeShades(dt: number) {
+    const k = 1 - Math.exp(-dt * 4);
+    const want = this.layout.protect;
+    want.forEach((r, i) => {
+      const s = (this.shades[i] ??= { ...r, strength: 0 });
+      // Too faint to see: move it straight there.
+      const move = s.strength < 0.02 ? 1 : k;
+      s.x += (r.x - s.x) * move;
+      s.y += (r.y - s.y) * move;
+      s.w += (r.w - s.w) * move;
+      s.h += (r.h - s.h) * move;
+      s.strength += (r.strength - s.strength) * k;
+    });
+    for (let i = want.length; i < this.shades.length; i++) this.shades[i].strength *= 1 - k;
+    while (this.shades.length > want.length && this.shades[this.shades.length - 1].strength < 0.01) this.shades.pop();
+  }
+
+  /**
+   * Remembers recent beats for the shaders that react to each one (Ripples,
+   * Lightning, Storm, Fireworks, Sonar, Hive), which only see the current
+   * frame. Spots are kept relative to the focus (angle, distance in focus
+   * radii) so they follow the layout if it moves.
+   */
+  private trackRipples(frame: AudioFrame) {
+    // beat jumps to 1 on an onset and decays after, so a jump marks a new one.
+    const onset = frame.beat > this.prevBeat + 0.3;
+    // Beats only come from bass onsets, so an intro with no low end would
+    // leave these modes empty. After a pause a softer one falls anyway.
+    const last = this.drops.length ? this.drops[this.drops.length - 1].born : -Infinity;
+    const due = onset || (this.playing && this.time - last > RIPPLE_LULL);
+    if (due && (!this.calm || this.time - last > CALM_GAP)) {
+      this.drops.push({
+        born: this.time,
+        angle: Math.random() * Math.PI * 2,
+        dist: 0.9 + Math.random() * 0.5,
+        strength: onset ? Math.min(1.3, 0.45 + frame.bass * 0.9) : 0.3 + frame.energy * 0.6,
+      });
+      if (this.drops.length > RIPPLE_SLOTS) this.drops.shift();
+    }
+    this.prevBeat = frame.beat;
+    while (this.drops.length && this.time - this.drops[0].born > RIPPLE_LIFE) this.drops.shift();
+    this.ripples.fill(0); // unused slots have zero strength
+    this.drops.forEach((d, i) =>
+      this.ripples.set([d.angle, d.dist, this.time - d.born, this.dropStrength(d)], i * 4)
+    );
+  }
+
+  private dropStrength(d: { born: number; strength: number }) {
+    if (!this.calm) return d.strength;
+    return Math.min(d.strength, CALM_STRENGTH) * Math.min(1, (this.time - d.born) / CALM_RISE);
   }
 
   private loop = (now: number) => {
@@ -198,7 +318,10 @@ export class Visualizer {
 
     const dt = Math.min(0.05, elapsed / 1000); // clamp after stalls
     this.time += dt;
-    const frame = this.audio.analyze(dt, this.playing);
+    const heard = this.audio.analyze(dt, this.playing);
+    const frame = this.calm ? this.calmer.apply(heard, dt) : heard;
+    this.flow += dt * (0.4 + frame.energy * 1.1 + frame.beat * 0.8);
+    this.trackRipples(heard); // the calm frame has no sharp beats to find
     this.stepPalette(dt);
 
     if (this.layoutProvider && now - this.layoutAt > LAYOUT_REFRESH_MS) {
@@ -206,11 +329,17 @@ export class Visualizer {
       this.layoutAt = now;
     }
 
+    this.easeShades(dt);
+
     const opt = VISUALIZERS.find((v) => v.id === this.mode)!;
     // If the browser hasn't restored a lost context, replace the canvas: a
     // lost context is dead for good, but a fresh <canvas> gets a new one.
     if (this.gl.lostAt && now - this.gl.lostAt > GL_RESTORE_TIMEOUT_MS) this.recreateGl();
-    const useGl = opt.engine === "gl" && this.gl.supports(this.mode);
+    const program = opt.engine === "gl" ? this.gl.status(this.mode) : "failed";
+    // While a shader is still building the last frame stays up, rather than a
+    // fallback flashing in for a moment. One that failed draws Aurora instead.
+    if (program === "building") return;
+    const useGl = program === "ready";
     const host = this.c2d.canvas.parentElement;
     if (!host) return;
     const box = host.getBoundingClientRect();
@@ -226,13 +355,17 @@ export class Visualizer {
         mode: this.mode,
         frame,
         pal: this.pal,
+        art: this.art,
+        artMix: this.artMix,
         time: this.time,
+        flow: this.flow,
+        ripples: this.ripples,
         focus: { x: focus.x, y: H - focus.y, r: focus.r }, // GL origin is bottom-left
         protect: this.rectsPx(box, scale).map((r) => ({
           rect: [r.x, H - (r.y + r.h), r.x + r.w, H - r.y],
           strength: r.strength,
         })),
-        feather: 110 * scale,
+        feather: (this.layout.feather ?? 110) * scale,
         intensity: this.layout.intensity,
         octaves: q.octaves,
       });
@@ -247,7 +380,7 @@ export class Visualizer {
         pal: this.pal,
         focus: this.focusPx(box, scale, this.c2d.canvas.width, this.c2d.canvas.height),
         protect: this.rectsPx(box, scale),
-        feather: 90 * scale,
+        feather: (this.layout.feather ?? 90) * scale,
         intensity: this.layout.intensity,
         q,
         time: this.time,
@@ -265,7 +398,7 @@ export class Visualizer {
   }
 
   private rectsPx(box: DOMRect, scale: number): PxRect[] {
-    return this.layout.protect.map((r) => ({
+    return this.shades.map((r) => ({
       x: (r.x - box.left) * scale,
       y: (r.y - box.top) * scale,
       w: r.w * scale,

@@ -56,6 +56,7 @@ export async function buildDiagnostics(m: MainDiagnostics, r: RendererDiagnostic
     s?.track
       ? `Track: ${s.track} by ${s.artist ?? "?"} (${s.album ?? "no album"}), ${s.playing ? "playing" : "paused"}, ${Math.round(s.position ?? 0)}s / ${Math.round(s.duration ?? 0)}s`
       : "Track: nothing playing",
+    `Source: ${s?.source ?? "none"} (following: ${store.get("playerSource")}) · Scrobble Spotify: ${store.get("scrobbleSpotify")} · Discord for Spotify: ${store.get("discordSpotify")}`,
     `Lyrics: ${m.lyrics ? `${m.lyrics.synced ? "synced" : "plain"}, ${m.lyrics.lines.length} lines, from ${m.lyrics.source ?? "unknown"}` : "none"} (shown: ${r.lyrics})`,
     `Lyric offset: ${store.get("lyricOffset")}s`,
     "",

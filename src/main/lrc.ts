@@ -41,6 +41,21 @@ export function parseLrc(lrc: string): LyricLine[] {
   return lines.sort((a, b) => a.time - b.time);
 }
 
+/**
+ * Whether synced lyrics could plausibly belong to a track this long. Some
+ * lyric entries have broken stamps (every line squeezed into the first few
+ * seconds), which races through the whole song; others belong to a much
+ * longer version. With no known length there's nothing to check against.
+ */
+export function syncLooksRight(lines: LyricLine[], duration?: number): boolean {
+  if (!duration || duration <= 0 || lines.length < 8) return true;
+  const first = lines[0].time;
+  const last = lines[lines.length - 1].time;
+  if (last - first < duration * 0.25) return false; // squeezed together
+  if (last > duration + 20) return false; // runs past the end of the track
+  return true;
+}
+
 /** Parse a "m:ss" / "h:mm:ss" duration string into seconds. */
 export function parseDuration(s: string): number | null {
   const parts = (s || "").trim().split(":").map((p) => parseInt(p, 10));

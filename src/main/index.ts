@@ -26,6 +26,7 @@ import { playDeepLink } from "./player";
 import { fetchLyrics } from "./lyrics";
 import { DiscordPresence, DEFAULT_DISCORD_APP_ID } from "./discord";
 import { isJuiceWrld, juiceWrldCoverUrl } from "./juicewrld";
+import { cleanTitle } from "./match";
 import { Updater } from "./updater";
 import { SleepTimer } from "./sleep";
 import { setHotkeys } from "./hotkeys";
@@ -96,6 +97,19 @@ async function applyDiscord() {
   }
 }
 
+/** Nothing-playing stand-in, for features that should ignore a track. */
+const IDLE: NowPlaying = { playing: false, track: null };
+
+/** Spotify listening is left to Discord's own Spotify integration by default. */
+function presenceState(state: NowPlaying): NowPlaying {
+  return state.source === "spotify" && !store.get("discordSpotify") ? IDLE : state;
+}
+
+/** Spotify usually scrobbles to Last.fm itself; don't double-count by default. */
+function scrobbleState(state: NowPlaying): NowPlaying {
+  return state.source === "spotify" && !store.get("scrobbleSpotify") ? IDLE : state;
+}
+
 function discordExtras() {
   return {
     artUrl: discordArtUrl,
@@ -164,6 +178,11 @@ function broadcast(channel: string, payload: unknown) {
   }
 }
 
+/** Dev runs, or a build versioned like "0.2.0-dev.1" for testers. */
+function isTestBuild(): boolean {
+  return !app.isPackaged || app.getVersion().includes("-");
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 460,
@@ -182,6 +201,17 @@ function createWindow() {
       sandbox: false,
     },
   });
+
+  // Test builds (and dev) let testers open DevTools to show you the console.
+  // Release builds keep them closed.
+  if (isTestBuild()) {
+    win.webContents.on("before-input-event", (_e, input) => {
+      const combo = input.control && input.shift && input.key.toLowerCase() === "i";
+      if (input.type === "keyDown" && (combo || input.key === "F12")) {
+        win?.webContents.toggleDevTools();
+      }
+    });
+  }
 
   // Windows drops thumbnail-toolbar buttons whenever the window hides.
   win.on("show", () => thumbar.update());
@@ -326,6 +356,9 @@ function prefs(): Prefs {
     immLayout: store.get("immLayout") as Prefs["immLayout"],
     captionPos: store.get("captionPos") as Prefs["captionPos"],
     vizCycle: store.get("vizCycle") as Prefs["vizCycle"],
+    vizFavourites: store.get("vizFavourites"),
+    vizPool: store.get("vizPool") as Prefs["vizPool"],
+    vizCalm: store.get("vizCalm"),
     onboarded: store.get("onboarded"),
     hotkeys: store.get("hotkeys"),
     floatingLyrics: store.get("floatingLyrics"),
@@ -333,6 +366,9 @@ function prefs(): Prefs {
     floatingSize: store.get("floatingSize") as Prefs["floatingSize"],
     karaoke: store.get("karaoke"),
     notifyTrack: store.get("notifyTrack"),
+    playerSource: store.get("playerSource") as Prefs["playerSource"],
+    scrobbleSpotify: store.get("scrobbleSpotify"),
+    discordSpotify: store.get("discordSpotify"),
   };
 }
 
@@ -350,6 +386,12 @@ function applyPref(key: keyof Prefs) {
     case "floatingLocked":
       floating?.applyLock();
       rebuildTray();
+      break;
+    case "playerSource":
+      sidecar?.send({ cmd: "source", source: store.get("playerSource") as Prefs["playerSource"] });
+      break;
+    case "discordSpotify":
+      if (lastState) updateDiscordForTrack(lastState);
       break;
   }
   broadcast("cinnamon:prefs", prefs());
@@ -394,8 +436,9 @@ function maybeScheduleCoverFallback(state: NowPlaying) {
   }, 2500);
 }
 
-async function updateDiscordForTrack(state: NowPlaying) {
+async function updateDiscordForTrack(playing: NowPlaying) {
   if (!discord) return;
+  const state = presenceState(playing);
   const key = `${state.artist}|${state.track}`;
   discordTrackKey = key;
   discordArtUrl = undefined;
@@ -418,7 +461,7 @@ async function updateDiscordForTrack(state: NowPlaying) {
       }
     }
 
-    const hit = await lookupTrack(state.artist, state.track, state.album || "");
+    const hit = await lookupTrack(state.artist, cleanTitle(state.track), state.album || "");
     if (discordTrackKey !== key) return;
     discordArtUrl = hit.artworkUrl || discordArtUrl; // keep API cover if iTunes misses
     discordTrackUrl = hit.trackViewUrl || undefined;
@@ -433,13 +476,14 @@ function startSidecar() {
   sidecar.on((event: SidecarEvent) => {
     switch (event.type) {
       case "state": {
-        const trackChanged = lastState?.track !== event.track;
+        const trackChanged =
+          lastState?.track !== event.track || (lastState?.source ?? null) !== (event.source ?? null);
         const playingChanged = lastPlaying !== event.playing;
         lastPlaying = event.playing;
         if (playingChanged) thumbar.update(event.playing);
         lastState = event;
         broadcast("cinnamon:state", event);
-        scrobbler?.onState(event);
+        scrobbler?.onState(scrobbleState(event));
         sleep?.onState(event);
         onTrackForLyrics(event);
         maybeScheduleCoverFallback(event);
@@ -452,7 +496,7 @@ function startSidecar() {
           refreshTrackInfo(event);
           scheduleTrackNotification(event);
         } else if (playingChanged) {
-          discord?.update(event, discordExtras()); // refresh on pause/play
+          discord?.update(presenceState(event), discordExtras()); // refresh on pause/play
         }
         break;
       }
@@ -471,6 +515,7 @@ function startSidecar() {
         break;
       case "ready":
         console.log("[sidecar] ready");
+        sidecar?.send({ cmd: "source", source: store.get("playerSource") as Prefs["playerSource"] });
         break;
     }
   });
@@ -916,6 +961,8 @@ app.whenReady().then(() => {
     immLayout: ["full", "player", "minimal"],
     captionPos: ["tl", "tr", "bl", "br"],
     vizCycle: ["off", "track", "album"],
+    vizPool: ["favourites", "all"],
+    vizCalm: [true, false],
     onboarded: [true, false],
     hotkeys: [true, false],
     floatingLyrics: [true, false],
@@ -923,8 +970,16 @@ app.whenReady().then(() => {
     floatingSize: ["s", "m", "l"],
     karaoke: [true, false],
     notifyTrack: [true, false],
+    playerSource: ["auto", "apple", "spotify"],
+    scrobbleSpotify: [true, false],
+    discordSpotify: [true, false],
   };
   ipcMain.handle("cinnamon:set-pref", (_e, key: keyof Prefs, value: unknown) => {
+    if (key === "vizFavourites") {
+      const ok = Array.isArray(value) && value.length <= 200 && value.every((v) => /^[a-z0-9]{1,30}$/.test(String(v)));
+      if (ok) setPref(key, [...new Set(value.map(String))]);
+      return;
+    }
     const allowed = PREF_VALUES[key];
     if (!allowed || !allowed.includes(value)) return;
     setPref(key, value as never);
@@ -955,7 +1010,7 @@ app.whenReady().then(() => {
       store.set("discordShowProgress", cfg.showProgress);
       store.set("discordShowPaused", cfg.showPaused);
       store.set("discordShowButton", cfg.showButton);
-      if (lastState) discord?.update(lastState, discordExtras());
+      if (lastState) discord?.update(presenceState(lastState), discordExtras());
     }
   );
 

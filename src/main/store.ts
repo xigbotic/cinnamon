@@ -22,6 +22,9 @@ interface Persisted {
   immLayout: string; // full | player | minimal
   captionPos: string; // tl | tr | bl | br (minimal layout caption corner)
   vizCycle: string; // off | track | album: switch visualizer automatically
+  vizFavourites: string[]; // starred visualizer ids
+  vizPool: string; // favourites | all: what the arrows and auto-switch go through
+  vizCalm: boolean; // reduce flashing
   onboarded: boolean; // first-run setup finished or skipped
   hotkeys: boolean; // global Ctrl+Alt shortcuts
   floatingLyrics: boolean;
@@ -29,6 +32,9 @@ interface Persisted {
   floatingSize: string; // s | m | l
   karaoke: boolean; // word-by-word lyric highlight
   notifyTrack: boolean; // Windows notification on track change
+  playerSource: string; // auto | apple | spotify
+  scrobbleSpotify: boolean; // off: Spotify usually scrobbles to Last.fm itself
+  discordSpotify: boolean; // off: Discord shows Spotify activity natively
   floatingBounds: { x: number; y: number; width: number; height: number } | null;
   discordEnabled: boolean;
   discordClientId: string; // the user's own application, when discordUseCustomId
@@ -62,6 +68,9 @@ const DEFAULTS: Persisted = {
   immLayout: "full",
   captionPos: "bl",
   vizCycle: "off",
+  vizFavourites: [],
+  vizPool: "favourites",
+  vizCalm: false,
   onboarded: false,
   hotkeys: true,
   floatingLyrics: false,
@@ -69,6 +78,9 @@ const DEFAULTS: Persisted = {
   floatingSize: "m",
   karaoke: false,
   notifyTrack: false,
+  playerSource: "auto",
+  scrobbleSpotify: false,
+  discordSpotify: false,
   floatingBounds: null,
   discordEnabled: false,
   discordClientId: "",

@@ -76,6 +76,8 @@ export interface VizLayout {
   focus: VizFocus | null;
   /** Regions holding text the visualizer must not compete with. */
   protect: VizRect[];
+  /** How far the shade behind them spreads, in CSS pixels (default 110). */
+  feather?: number;
   /** Overall strength, 0..1. */
   intensity: number;
 }

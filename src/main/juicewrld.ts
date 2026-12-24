@@ -1,6 +1,6 @@
 import type { Lyrics, NowPlaying } from "../../shared/types";
 import { aliases, norm } from "./match";
-import { parseLrc, parseDuration } from "./lrc";
+import { parseLrc, parseDuration, syncLooksRight } from "./lrc";
 
 const API = "https://juicewrldapi.com/juicewrld/songs/";
 const COVER_ART = "https://juicewrldapi.com/juicewrld/files/cover-art/";
@@ -178,6 +178,10 @@ export async function fetchJuiceWrldLyrics(
     const synced: string = d?.synced_lyrics || "";
     if (!synced.trim()) continue;
     const lines = parseLrc(synced);
+    if (lines.length && !syncLooksRight(lines, np.duration)) {
+      console.warn(`[lyrics] Juice WRLD API timing doesn't fit "${np.track}", skipping it`);
+      continue;
+    }
     if (lines.length) return { track: np.track!, synced: true, lines, source: "juicewrld" };
   }
 

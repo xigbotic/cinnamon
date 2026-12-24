@@ -88,6 +88,8 @@ export class Canvas2DRenderer {
   private spiralRot = 0;
   private trail: HTMLCanvasElement | null = null;
   private scopePeak = 0.2;
+  private ridges: Float32Array[] = []; // newest first
+  private ridgeAge = 0; // 0..1 toward the next row
 
   constructor(readonly canvas: HTMLCanvasElement) {
     this.ctx = canvas.getContext("2d");
@@ -97,6 +99,8 @@ export class Canvas2DRenderer {
     this.particles = [];
     this.trail = null;
     this.scopePeak = 0.2;
+    this.ridges = [];
+    this.ridgeAge = 0;
   }
 
   resize(scale: number): boolean {
@@ -134,6 +138,7 @@ export class Canvas2DRenderer {
       case "spiral": this.spiral(ctx, i); break;
       case "notes": this.noteBars(ctx, w, h, i); break;
       case "lissajous": this.lissajous(ctx, w, h, i); break;
+      case "ridges": this.ridgelines(ctx, w, h, i); break;
     }
     ctx.restore();
     this.backOff(ctx, w, h, i);
@@ -147,20 +152,20 @@ export class Canvas2DRenderer {
 
   /**
    * Erases the visualizer behind text and applies overall intensity. Stepped
-   * rounded rects approximate a soft falloff far more cheaply than a blur, and
+   * rounded rects approximate a bell-shaped falloff far more cheaply than a blur, and
    * compound so the centre reaches exactly (1 - strength).
    */
   private backOff(ctx: CanvasRenderingContext2D, w: number, h: number, i: Canvas2DInput) {
     ctx.save();
     ctx.globalCompositeOperation = "destination-out";
     // Enough steps that the falloff doesn't band over flat-coloured shapes.
-    const steps = 14;
+    const steps = 20;
     for (const r of i.protect) {
       const s = Math.min(0.97, r.strength);
       const a = 1 - Math.pow(1 - s, 1 / steps);
       ctx.fillStyle = `rgba(0, 0, 0, ${a})`;
       for (let k = 0; k < steps; k++) {
-        const e = i.feather * (1 - k / (steps - 1));
+        const e = i.feather * Math.sqrt(-Math.log((k + 0.5) / steps));
         ctx.beginPath();
         ctx.roundRect(r.x - e, r.y - e, r.w + e * 2, r.h + e * 2, e + 12 * i.px);
         ctx.fill();
@@ -536,5 +541,73 @@ export class Canvas2DRenderer {
       t.stroke();
     }
     ctx.drawImage(this.trail, 0, 0);
+  }
+
+  /**
+   * The last few seconds of the spectrum as stacked ridge lines: each row is a
+   * moment, drifting up and back as newer ones arrive in front. Every row
+   * erases what's behind it, so nearer peaks hide the ones further away and
+   * the artwork still shows through.
+   */
+  private ridgelines(ctx: CanvasRenderingContext2D, w: number, h: number, i: Canvas2DInput) {
+    const ROWS = 34;
+    const POINTS = 96;
+    this.ridgeAge += i.dt * 13;
+    while (this.ridgeAge >= 1 || this.ridges.length === 0) {
+      const row = new Float32Array(POINTS);
+      for (let k = 0; k < POINTS; k++) {
+        const u = (k / (POINTS - 1)) * 2 - 1; // -1..1, bass in the middle
+        const a = Math.abs(u);
+        // A flat run-in at both ends, with the peaks gathered in the middle.
+        const env = Math.pow(Math.max(0, 1 - Math.pow(a / 0.8, 2)), 1.5);
+        const jitter = 0.45 + 1.1 * Math.random();
+        row[k] = specAt(i.frame.spec, a * 0.95 + (u < 0 ? 0.03 : 0)) * env * jitter + Math.random() * 0.012;
+      }
+      this.ridges.unshift(row);
+      if (this.ridges.length > ROWS) this.ridges.pop();
+      this.ridgeAge = Math.max(0, this.ridgeAge - 1);
+    }
+
+    const width = Math.min(w * 0.88, h * 1.4);
+    const x0 = (w - width) / 2;
+    const step = (h * 0.62) / ROWS;
+    const front = h * 0.9;
+    const amp = h * 0.42;
+    ctx.lineJoin = "round";
+    for (let r = this.ridges.length - 1; r >= 0; r--) {
+      const row = this.ridges[r];
+      const depth = (r + this.ridgeAge) / ROWS; // 0 front .. 1 back
+      const base = front - (r + this.ridgeAge) * step;
+      const trace = () => {
+        let px = x0;
+        let py = base - row[0] * amp;
+        ctx.moveTo(px, py);
+        for (let k = 1; k < POINTS; k++) {
+          const x = x0 + (k / (POINTS - 1)) * width;
+          const y = base - row[k] * amp;
+          ctx.quadraticCurveTo(px, py, (px + x) / 2, (py + y) / 2);
+          px = x;
+          py = y;
+        }
+        ctx.lineTo(px, py);
+      };
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.fillStyle = "#000";
+      ctx.beginPath();
+      trace();
+      ctx.lineTo(x0 + width, base + step);
+      ctx.lineTo(x0, base + step);
+      ctx.fill();
+
+      ctx.globalCompositeOperation = "source-over";
+      // Rows fade in at the front and out at the back instead of popping.
+      const fade = Math.min(1, r + this.ridgeAge) * Math.min(1, (1 - depth) * 5);
+      const c = lighten(palAt(i.pal, depth * 0.75), 0.35);
+      ctx.strokeStyle = rgba(c, Math.max(0, fade * (1 - depth * 0.35)));
+      ctx.lineWidth = (2.3 - depth * 0.8) * i.px;
+      ctx.beginPath();
+      trace();
+      ctx.stroke();
+    }
   }
 }

@@ -55,7 +55,7 @@
           <div class="cover" id="cover"></div>
           <div class="meta">
             <div class="track" id="track">Ready</div>
-            <div class="artist" id="artist">Waiting for Apple Music…</div>
+            <div class="artist" id="artist">Waiting for Apple Music or Spotify…</div>
             <div class="album" id="album"></div>
             <div class="track-extra hidden" id="trackExtra">
               <button class="love-btn" id="loveBtn" title="Love on Last.fm">
@@ -75,6 +75,9 @@
       <!-- SEARCH -->
       <section class="view" id="view-search">
         <input id="searchInput" class="search-input" type="text" placeholder="Search Apple Music…" autocomplete="off" />
+        <div class="hint search-note" id="searchNote">
+          Search uses the Apple Music catalog, and results open in Apple Music.
+        </div>
         <div class="results" id="results"></div>
       </section>
 
@@ -159,6 +162,19 @@
             <button id="lastfmBtn" class="btn">CONNECT LAST.FM</button>
           </div>
           <div class="setting-group">
+            <div class="setting-label">Music Source</div>
+            <div class="seg" id="sourcePicker"></div>
+            <div class="hint" id="sourceHint"></div>
+            <label class="checkbox" style="margin-top: 12px">
+              <input type="checkbox" id="scrobbleSpotifyToggle" />
+              <span>Scrobble Spotify plays to Last.fm</span>
+            </label>
+            <div class="hint">
+              Leave this off if you've connected Last.fm inside Spotify, or every
+              Spotify play will be counted twice.
+            </div>
+          </div>
+          <div class="setting-group">
             <div class="setting-label">Lyrics</div>
             <label class="checkbox">
               <input type="checkbox" id="karaokeToggle" />
@@ -206,6 +222,7 @@
           <div class="setting-group">
             <div class="setting-label">Fullscreen Visualizer</div>
             <div id="vizPicker"></div>
+            <div class="hint" id="vizFavHint"></div>
 
             <div class="sub-label">Auto-switch</div>
             <div class="seg" id="vizCycle"></div>
@@ -219,6 +236,11 @@
               <input type="checkbox" id="vizPaletteToggle" />
               <span>Colour from artwork</span>
             </label>
+            <label class="checkbox" style="margin-top: 10px">
+              <input type="checkbox" id="vizCalmToggle" />
+              <span>Reduce flashing</span>
+            </label>
+            <div class="hint">Softens beat flashes and spaces out lightning and fireworks. It can't promise a flash-free picture, so take care if you're sensitive to flashing light.</div>
             <label class="checkbox" style="margin-top: 10px">
               <input type="checkbox" id="vizAudioToggle" />
               <span>React to system audio</span>
@@ -331,6 +353,10 @@
               <span>Keep showing when paused</span>
             </label>
             <label class="checkbox" style="margin-top: 8px">
+              <input type="checkbox" id="discordSpotifyToggle" />
+              <span>Also show Spotify listening</span>
+            </label>
+            <label class="checkbox" style="margin-top: 8px">
               <input type="checkbox" id="discordButton" />
               <span>“Play on Apple Music” button</span>
             </label>
@@ -404,8 +430,8 @@
           <div class="onboard-logo"></div>
           <h2>Welcome to Cinnamon</h2>
           <p>
-            A companion for Apple Music: live lyrics, scrobbling, visualizers
-            and Discord status. This takes about a minute, and you can change
+            A companion for Apple Music and Spotify: live lyrics, scrobbling,
+            visualizers and Discord status. This takes about a minute, and you can change
             everything later in Settings.
           </p>
         </section>
@@ -478,6 +504,19 @@
         <button class="imm-tool" id="immVizNext" title="Next visualizer (→)">
           <svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
+        <button class="imm-tool imm-star" id="immVizStar" data-star="" title="Favourite this visualizer (F)" aria-label="Favourite this visualizer">
+          <svg viewBox="0 0 24 24"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        </button>
+        <div class="imm-pool" id="immPool">
+          <button class="imm-pool-btn" id="immPoolBtn" title="What the arrows and auto-switch go through" aria-haspopup="menu" aria-expanded="false" aria-controls="immPoolMenu">
+            <span id="immPoolLabel">All</span>
+            <svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="imm-pool-menu" id="immPoolMenu" role="menu" hidden>
+            <button role="menuitemradio" data-pool="favourites">Favourites <span id="immPoolFavNote"></span></button>
+            <button role="menuitemradio" data-pool="all">All <span id="immPoolAllNote"></span></button>
+          </div>
+        </div>
         <span class="imm-sep"></span>
         <button class="imm-tool" id="immLyricsBtn" title="Toggle lyrics (L)">
           <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>

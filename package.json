@@ -1,6 +1,6 @@
 {
   "name": "cinnamon",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A themed Apple Music companion (now-playing, controls, lyrics, scrobbling).",
   "main": "./out/main/index.js",
   "author": "Xignotic",

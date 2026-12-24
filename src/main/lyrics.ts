@@ -1,6 +1,6 @@
 import type { Lyrics, NowPlaying } from "../../shared/types";
-import { titleArtistMatch } from "./match";
-import { parseLrc } from "./lrc";
+import { titleArtistMatch, cleanTitle } from "./match";
+import { parseLrc, syncLooksRight } from "./lrc";
 import { isJuiceWrld, fetchJuiceWrldLyrics } from "./juicewrld";
 
 const ENDPOINT = "https://lrclib.net/api/get";
@@ -25,10 +25,13 @@ function candidateMatches(np: NowPlaying, cand: any): boolean {
   return true;
 }
 
-function toLyrics(track: string, data: any): Lyrics | null {
+function toLyrics(track: string, data: any, duration?: number): Lyrics | null {
   if (!data || data.instrumental) return null;
   if (data.syncedLyrics) {
-    return { track, synced: true, lines: parseLrc(data.syncedLyrics), source: "lrclib" };
+    const lines = parseLrc(data.syncedLyrics);
+    // Broken timing: use the same entry's plain text instead, if it has one.
+    if (syncLooksRight(lines, duration)) return { track, synced: true, lines, source: "lrclib" };
+    console.warn(`[lyrics] LRCLIB timing doesn't fit "${track}", ignoring its sync`);
   }
   if (data.plainLyrics) {
     return {
@@ -50,14 +53,22 @@ function toLyrics(track: string, data: any): Lyrics | null {
  * a fallback. Returning the first hit of any kind meant a plain-only entry could
  * shadow synced lyrics that another source had.
  */
-export async function fetchLyrics(np: NowPlaying): Promise<Lyrics | null> {
-  if (!np.track || !np.artist) return null;
+export async function fetchLyrics(playing: NowPlaying): Promise<Lyrics | null> {
+  if (!playing.track || !playing.artist) return null;
+  // Look up the plain title ("Song", not "Song - 2011 Remaster"), but label the
+  // result with the real one so the UI matches it to the playing track.
+  const np: NowPlaying = { ...playing, track: cleanTitle(playing.track) };
+  const found = await fetchFrom(np);
+  return found ? { ...found, track: playing.track } : null;
+}
+
+async function fetchFrom(np: NowPlaying): Promise<Lyrics | null> {
   let plainFallback: Lyrics | null = null;
 
   // Juice WRLD tracks (incl. local/unreleased files) go to the dedicated API
   // first, since LRCLIB has no coverage for unreleased material. Its plain lyrics
   // are the better fallback for those, so they're kept ahead of LRCLIB's.
-  if (isJuiceWrld(np.artist)) {
+  if (isJuiceWrld(np.artist!)) { // guaranteed by fetchLyrics
     try {
       const hit = await fetchJuiceWrldLyrics(np);
       if (hit?.synced) return hit;
@@ -91,7 +102,7 @@ async function fetchLrclib(np: NowPlaying): Promise<Lyrics | null> {
       const data = await res.json();
       // The exact endpoint is keyed on our params, but verify anyway.
       if (candidateMatches(np, data)) {
-        const hit = toLyrics(np.track!, data);
+        const hit = toLyrics(np.track!, data, np.duration);
         if (hit?.synced) return hit;
         plain = hit; // plain-only record: keep looking for a synced one
       }
@@ -123,7 +134,7 @@ async function fetchLrclib(np: NowPlaying): Promise<Lyrics | null> {
             return 0;
           });
         if (candidates.length) {
-          const hit = toLyrics(np.track!, candidates[0]);
+          const hit = toLyrics(np.track!, candidates[0], np.duration);
           if (hit?.synced || !plain) return hit;
         }
       }

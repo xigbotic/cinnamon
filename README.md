@@ -3,9 +3,9 @@
 
 # Cinnamon
 
-**A companion app for Apple Music on Windows.** Live synced lyrics, Last.fm
-scrobbling, fullscreen visualizers, Discord status and more, alongside the
-Apple Music app you already use.
+**A companion app for Apple Music and Spotify on Windows.** Live synced
+lyrics, Last.fm scrobbling, fullscreen visualizers, Discord status and more,
+alongside the music app you already use.
 
 [Download](https://github.com/xigbotic/cinnamon/releases/latest) · [Report a bug](https://github.com/xigbotic/cinnamon/issues)
 
@@ -19,7 +19,9 @@ Apple Music app you already use.
 
 **Now playing**
 
-- Cover art, progress and playback controls for whatever Apple Music is playing
+- Works with Apple Music and the Spotify desktop app, following whichever one
+  is playing (or pin it to one in Settings → Music Source)
+- Cover art, progress and playback controls for whatever's playing
 - Mini player that stays on top of other windows
 - Taskbar thumbnail buttons (previous / play-pause / next)
 - Sleep timer: pause after 15–60 minutes or at the end of the track
@@ -43,7 +45,10 @@ Apple Music app you already use.
 **Fullscreen and visualizers**
 
 - Immersive fullscreen with lyrics, or a visualizer-only mode
-- 15 visualizers, from spectrum bars to GPU shaders, with quality settings
+- 38 visualizers, from spectrum bars to GPU scenes such as PlayStation-style menus,
+  northern lights and thunderstorms, with quality settings
+- Star your favourite visualizers and cycle through just those, or all of them
+- A *Reduce flashing* switch for the visualizers (see below)
 - Colours taken from the album art, reacting to your system audio (including
   VoiceMeeter / virtual mixer outputs)
 
@@ -59,12 +64,32 @@ Apple Music app you already use.
    [GitHub](https://github.com/xigbotic/cinnamon/releases/latest).
 2. Run it. The installer isn't code-signed yet, so Windows SmartScreen may warn
    you. Choose **More info → Run anyway**.
-3. Open Apple Music and play something. The first launch walks you through
+3. Open Apple Music or Spotify and play something. The first launch walks you through
    connecting Last.fm, picking a theme and setting up audio for the visualizers.
 
-**Requirements:** Windows 10 or 11 and the
-[Apple Music app](https://apps.microsoft.com/detail/9pfhdd62mxs1). iTunes also
-works, but Apple Music is what Cinnamon is built and tested with.
+**Requirements:** Windows 10 or 11, and the
+[Apple Music app](https://apps.microsoft.com/detail/9pfhdd62mxs1) or the
+[Spotify desktop app](https://www.spotify.com/download/windows/). iTunes also
+works. Spotify in a web browser isn't supported.
+
+### Using Spotify
+
+Two things are off by default for Spotify, because Spotify already does them:
+
+- **Scrobbling.** Most people connect Last.fm inside Spotify, and then every
+  play would count twice. If you haven't, turn on Settings → Music Source →
+  *Scrobble Spotify plays to Last.fm*.
+- **Discord status.** Discord shows Spotify listening on its own. Turn on
+  Settings → Discord → *Also show Spotify listening* to use Cinnamon's instead.
+
+Search always uses the Apple Music catalog and opens results in Apple Music.
+
+## Flashing lights
+
+Many visualizers pulse or flash with the beat, which may affect people with
+photosensitive epilepsy. Kaleidoscope, Hive, Northern Lights and Lasers are among
+the strongest. Settings → Fullscreen Visualizer → *Reduce flashing* softens all of
+them, but can't promise a flash-free picture.
 
 ## Shortcuts
 
@@ -79,8 +104,8 @@ These work from any app. Turn them off in Settings → Keyboard Shortcuts.
 | `Ctrl` `Alt` `M` | Mini player |
 | `Ctrl` `Alt` `C` | Show Cinnamon |
 
-In fullscreen: `←` / `→` change visualizer, `L` toggles lyrics, `K` toggles
-word-by-word highlighting, `V` switches to visualizer-only, and `Esc` exits.
+In fullscreen: `←` / `→` change visualizer, `F` stars it, `L` toggles lyrics, `K`
+toggles word-by-word highlighting, `V` switches to visualizer-only, and `Esc` exits.
 
 ## Privacy
 
@@ -88,7 +113,7 @@ Cinnamon has no servers and no analytics. It talks to:
 
 | Service | What it sends | Why |
 | --- | --- | --- |
-| Windows media session | Nothing (reads locally) | Knowing what Apple Music is playing |
+| Windows media session | Nothing (reads locally) | Knowing what Apple Music or Spotify is playing |
 | [Last.fm](https://www.last.fm/api) | Tracks you play (when connected) | Scrobbling, loves, play counts, stats |
 | [LRCLIB](https://lrclib.net) | Track title, artist, album, length | Lyrics |
 | [Juice WRLD API](https://juicewrldapi.com) | Track title (Juice WRLD only) | Lyrics and covers for unreleased songs |
@@ -153,8 +178,18 @@ with [Electron](https://www.electronjs.org),
 [electron-vite](https://electron-vite.org) and
 [@xhayper/discord-rpc](https://github.com/xhayper/discord-rpc).
 
-Cinnamon isn't affiliated with or endorsed by Apple, Last.fm or Discord. Apple
-Music is a trademark of Apple Inc.
+Some of the visualizers also appear in
+[Unreleased](https://github.com/Juice-WRLD-API/Unreleased), which I made them for
+first.
+
+Cinnamon isn't affiliated with or endorsed by Apple, Spotify, Last.fm or
+Discord. Apple Music is a trademark of Apple Inc. Spotify is a trademark of
+Spotify AB.
+
+The PlayStation-style visualizers are fan-made tributes that use no Sony code,
+images or sounds. PlayStation, PS2, PS3, PS4, PS5 and XMB are trademarks of Sony
+Interactive Entertainment, and all rights in the original designs belong to
+Sony, which hasn't endorsed or approved this project.
 
 ## License
 

@@ -84,6 +84,7 @@ $("immExit").addEventListener("click", () => window.cinnamon.toggleFullscreen())
 window.cinnamon.onFullscreen((isFs) => {
   immersiveOpen = isFs;
   immersiveEl.classList.toggle("open", isFs);
+  if (!isFs) openPoolMenu(false);
   if (isFs) wakeToolbar();
   syncVizRunning();
   // Re-anchor the active lyric line in the newly visible view.
@@ -102,10 +103,18 @@ function syncVizRunning() {
   }
 }
 
+/** The toolbar's name and star. */
+function showVizName(id: string) {
+  $("immVizName").textContent = vizName(id);
+  const star = $("immVizStar") as HTMLButtonElement;
+  star.dataset.star = id;
+  star.disabled = id === "none";
+}
+
 async function selectViz(id: string, announce = false, persist = true) {
   vizMode = id;
   visualizer.setMode(id);
-  $("immVizName").textContent = vizName(id);
+  showVizName(id);
   syncVizRunning();
   buildVizPicker();
   if (announce) osd(vizName(id));
@@ -118,11 +127,88 @@ const usableViz = () =>
     (v) => v.id
   );
 
+let vizFavourites: string[] = [];
+let vizPoolChoice: Prefs["vizPool"] = "favourites";
+
+const starredViz = () => usableViz().filter((id) => vizFavourites.includes(id));
+/** One favourite is nothing to cycle through, so it takes two. */
+const cyclingFavourites = () => vizPoolChoice === "favourites" && starredViz().length > 1;
+/** What the arrows and auto-switch choose from. */
+const vizPool = () => (cyclingFavourites() ? starredViz() : usableViz());
+
+const poolBtn = $("immPoolBtn");
+const poolMenu = $("immPoolMenu");
+const poolItems = [...poolMenu.querySelectorAll<HTMLButtonElement>("[data-pool]")];
+
+function openPoolMenu(open: boolean) {
+  poolMenu.hidden = !open;
+  poolBtn.setAttribute("aria-expanded", String(open));
+  if (open) poolItems.find((b) => b.getAttribute("aria-checked") === "true")?.focus();
+}
+
+function choosePool(choice: Prefs["vizPool"]) {
+  vizPoolChoice = choice;
+  renderFavourites();
+  openPoolMenu(false);
+  poolBtn.focus();
+  window.cinnamon.setPref("vizPool", choice);
+}
+
+poolBtn.addEventListener("click", () => openPoolMenu(poolMenu.hidden));
+for (const item of poolItems) {
+  item.addEventListener("click", () => choosePool(item.dataset.pool as Prefs["vizPool"]));
+}
+poolMenu.addEventListener("keydown", (e) => {
+  if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+  e.preventDefault();
+  poolItems.find((b) => b !== document.activeElement && !b.disabled)?.focus();
+});
+document.addEventListener("pointerdown", (e) => {
+  if (!poolMenu.hidden && !$("immPool").contains(e.target as Node)) openPoolMenu(false);
+});
+
 function cycleViz(dir: 1 | -1) {
   const ids = usableViz();
+  const pool = vizPool();
   let i = ids.indexOf(vizMode);
   if (i < 0) i = dir > 0 ? -1 : 0; // coming from "Off"
-  selectViz(ids[(i + dir + ids.length) % ids.length], true);
+  // On to the next one in the pool, even from a mode that isn't in it.
+  do i = (i + dir + ids.length) % ids.length;
+  while (!pool.includes(ids[i]));
+  selectViz(ids[i], true);
+}
+
+function toggleFavourite(id: string, announce = false) {
+  if (id === "none") return;
+  const add = !vizFavourites.includes(id);
+  vizFavourites = add ? [...vizFavourites, id] : vizFavourites.filter((v) => v !== id);
+  renderFavourites();
+  if (announce) osd(`${vizName(id)} ${add ? "starred" : "unstarred"}`);
+  window.cinnamon.setPref("vizFavourites", vizFavourites);
+}
+
+/** Every star on screen, in step with vizFavourites. */
+function renderFavourites() {
+  for (const star of document.querySelectorAll<HTMLButtonElement>("[data-star]")) {
+    const on = vizFavourites.includes(star.dataset.star!);
+    star.classList.toggle("on", on);
+    star.setAttribute("aria-pressed", String(on));
+  }
+  const n = starredViz().length;
+  const favourites = cyclingFavourites();
+  $("vizFavHint").textContent = favourites
+    ? `The arrow keys and auto-switch keep to your ${n} favourites. Switch to all from the fullscreen toolbar.`
+    : n > 1
+      ? "The arrow keys and auto-switch go through all of them. Switch to favourites from the fullscreen toolbar."
+      : "Star two or more and the arrow keys and auto-switch can keep to those.";
+  $("immPoolLabel").textContent = favourites ? "Favourites" : "All";
+  for (const item of poolItems) {
+    const isFav = item.dataset.pool === "favourites";
+    item.setAttribute("aria-checked", String(isFav === favourites));
+    if (isFav) item.disabled = n < 2;
+  }
+  $("immPoolFavNote").textContent = n > 1 ? String(n) : "Star two first";
+  $("immPoolAllNote").textContent = String(usableViz().length);
 }
 
 function applyImmLayout() {
@@ -150,16 +236,26 @@ const toggleMinimal = () =>
 
 $("immVizPrev").addEventListener("click", () => cycleViz(-1));
 $("immVizNext").addEventListener("click", () => cycleViz(1));
+$("immVizStar").addEventListener("click", () => toggleFavourite(vizMode, true));
 $("immLyricsBtn").addEventListener("click", toggleLyrics);
 $("immMinimalBtn").addEventListener("click", toggleMinimal);
 
 document.addEventListener("keydown", (e) => {
   if (!immersiveOpen || e.target instanceof HTMLInputElement) return;
   switch (e.key) {
-    case "Escape": window.cinnamon.toggleFullscreen(); break;
+    case "Escape":
+      if (!poolMenu.hidden) {
+        openPoolMenu(false);
+        poolBtn.focus();
+      } else window.cinnamon.toggleFullscreen();
+      break;
     case "l": case "L": toggleLyrics(); break;
     case "v": case "V": toggleMinimal(); break;
     case "k": case "K": setKaraoke(!karaokeOn, true); break;
+    case "f": case "F":
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      toggleFavourite(vizMode, true);
+      break;
     case "ArrowRight": cycleViz(1); break;
     case "ArrowLeft": cycleViz(-1); break;
     default: return;
@@ -174,7 +270,7 @@ function wakeToolbar() {
   immersiveEl.classList.remove("idle");
   clearTimeout(idleTimer);
   idleTimer = window.setTimeout(() => {
-    if (immersiveOpen && !overToolbar) immersiveEl.classList.add("idle");
+    if (immersiveOpen && !overToolbar && poolMenu.hidden) immersiveEl.classList.add("idle");
   }, 2600);
 }
 immersiveEl.addEventListener("mousemove", wakeToolbar);
@@ -199,18 +295,41 @@ function cssRect(el: Element | null | undefined): DOMRect | null {
   return r.width > 0 && r.height > 0 ? r : null;
 }
 
+/** Like cssRect, for what's inside an element: a centred title is often far narrower than its box. */
+function contentRect(el: Element | null | undefined): DOMRect | null {
+  if (!cssRect(el)) return null;
+  const range = document.createRange();
+  range.selectNodeContents(el!);
+  const r = range.getBoundingClientRect();
+  return r.width > 0 && r.height > 0 ? r : null;
+}
+
+/** The smallest box holding all of these, or null when there are none. */
+function unionRect(rects: (DOMRect | null)[]) {
+  const shown = rects.filter((r): r is DOMRect => r !== null);
+  if (!shown.length) return null;
+  const x = Math.min(...shown.map((r) => r.left));
+  const y = Math.min(...shown.map((r) => r.top));
+  return {
+    x,
+    y,
+    w: Math.max(...shown.map((r) => r.right)) - x,
+    h: Math.max(...shown.map((r) => r.bottom)) - y,
+  };
+}
+
 /**
  * Tells the visualizer where things are: circular modes orbit the cover, and
- * everything backs off around the text (hardest on the line being sung).
+ * everything backs off around the text (most on the line being sung).
  */
 visualizer.setLayoutProvider((): VizLayout => {
   if (immLayout === "minimal") {
-    const cap = cssRect($("immCaption"));
+    // The words alone: the caption's own box has wide padding round them.
+    const words = unionRect([contentRect($("capTrack")), contentRect($("capArtist"))]);
     return {
       focus: null,
-      protect: cap
-        ? [{ x: cap.left, y: cap.top, w: cap.width, h: cap.height, strength: 0.55 }]
-        : [],
+      protect: words ? [{ ...words, strength: 0.5 }] : [],
+      feather: 300,
       intensity: 1,
     };
   }
@@ -225,26 +344,22 @@ visualizer.setLayoutProvider((): VizLayout => {
     : null;
 
   const protect: VizLayout["protect"] = [];
-  const meta = [immTrackEl, immArtistEl, immProgressWrap, $("immControls")]
-    .map(cssRect)
-    .filter((r): r is DOMRect => r !== null);
-  if (meta.length) {
-    const x0 = Math.min(...meta.map((r) => r.left));
-    const y0 = Math.min(...meta.map((r) => r.top));
-    const x1 = Math.max(...meta.map((r) => r.right));
-    const y1 = Math.max(...meta.map((r) => r.bottom));
-    protect.push({ x: x0, y: y0, w: x1 - x0, h: y1 - y0, strength: 0.7 });
-  }
+  // The title and buttons, not the progress bar between them: it's much wider,
+  // and shading all of that reads as a dark box. The bar gets a light shade of its own.
+  const meta = unionRect([immTrackEl, immArtistEl, $("immControls")].map(contentRect));
+  if (meta) protect.push({ ...meta, strength: 0.45 });
+  const bar = cssRect(immProgressWrap);
+  if (bar) protect.push({ x: bar.left, y: bar.top, w: bar.width, h: bar.height, strength: 0.18 });
 
   const lyricsShown = immLayout === "full" && hasLyrics;
   if (lyricsShown) {
     const col = cssRect(immLyricsEl);
-    if (col) protect.push({ x: col.left, y: col.top, w: col.width, h: col.height, strength: 0.4 });
-    const line = activeLineIdx >= 0 ? cssRect(immLyricEls[activeLineIdx]) : null;
-    if (line) protect.push({ x: line.left, y: line.top, w: line.width, h: line.height, strength: 0.9 });
+    if (col) protect.push({ x: col.left, y: col.top, w: col.width, h: col.height, strength: 0.32 });
+    const line = activeLineIdx >= 0 ? contentRect(immLyricEls[activeLineIdx]) : null;
+    if (line) protect.push({ x: line.left, y: line.top, w: line.width, h: line.height, strength: 0.4 });
   }
 
-  return { focus, protect, intensity: lyricsShown ? 0.85 : 0.95 };
+  return { focus, protect, feather: 240, intensity: lyricsShown ? 0.85 : 0.95 };
 });
 
 // ---- nav ----
@@ -281,6 +396,12 @@ const immProgressWrap = $("immProgressWrap");
 
 let currentTrack: string | null = null;
 let currentDuration = 0;
+let currentSource: NowPlaying["source"] = null;
+let canSeek = false;
+/** A jump we asked for; stale positions from before it are ignored briefly. */
+let pendingSeek: { target: number; at: number } | null = null;
+
+const SOURCE_NAMES = { apple: "APPLE MUSIC", spotify: "SPOTIFY" } as const;
 
 // Interpolation state: we get ticks ~once/second but advance position locally
 // between them so the progress bar and lyric highlight move smoothly and in time.
@@ -308,7 +429,7 @@ function maybeAutoSwitchViz(prevTrack: string | null, next: NowPlaying) {
   currentAlbum = album;
   if (vizCycle === "off" || vizMode === "none" || prevTrack === null) return;
   if (vizCycle === "album" && !albumChanged) return;
-  const ids = usableViz().filter((id) => id !== vizMode);
+  const ids = vizPool().filter((id) => id !== vizMode);
   if (ids.length === 0) return;
   selectViz(ids[Math.floor(Math.random() * ids.length)], immersiveOpen, false);
 }
@@ -321,6 +442,32 @@ function render(state: NowPlaying) {
 
   statePlaying = state.playing;
   currentDuration = state.duration ?? 0;
+  if (!!state.canSeek !== canSeek) {
+    canSeek = !!state.canSeek;
+    for (const el of [lyricsEl, immLyricsEl]) el.classList.toggle("seekable", canSeek);
+  }
+  if (state.source !== currentSource) {
+    currentSource = state.source ?? null;
+    // Search opens Apple Music, so say so when listening on Spotify.
+    $("searchNote").style.display = currentSource === "spotify" ? "" : "none";
+  }
+
+  // For a moment after a lyric-click jump, the player can still report where
+  // it was. Ignore readings far from the target until it catches up, or the
+  // lyrics would flick back and forth.
+  if (pendingSeek && !trackChanged) {
+    const settled = Math.abs(incoming - pendingSeek.target) < 3;
+    if (settled || Date.now() - pendingSeek.at > 3000) pendingSeek = null;
+    else {
+      if (wasPlaying !== state.playing) {
+        // Paused/resumed mid-jump: continue from where our clock is now.
+        basePosition = prevEstimate;
+        basePositionAt = Date.now();
+      }
+      updatePlayIcons();
+      return;
+    }
+  }
 
   // SMTC reports position in whole seconds, so a fresh tick can land slightly
   // *behind* our smoothly interpolated clock. Accepting it verbatim rewinds the
@@ -393,9 +540,10 @@ function refreshStatus() {
     statusEl.textContent = "IDLE";
     return;
   }
+  const on = currentSource ? ` · ${SOURCE_NAMES[currentSource]}` : "";
   if (!statePlaying) {
     statusEl.className = "status paused";
-    statusEl.textContent = "● PAUSED";
+    statusEl.textContent = `● PAUSED${on}`;
     return;
   }
   if (Date.now() < showQualifiedUntil) {
@@ -404,7 +552,7 @@ function refreshStatus() {
     return;
   }
   statusEl.className = "status playing";
-  statusEl.textContent = "● PLAYING";
+  statusEl.textContent = `● PLAYING${on}`;
 }
 
 let lastArtUrl = "";
@@ -857,8 +1005,35 @@ function endShare() {
   $("shareBar").classList.remove("open");
 }
 
+/**
+ * Jumps playback to a lyric line, allowing for the lyric lead and the user's
+ * sync offset, so the clicked line is the one that lights up.
+ */
+function seekToLine(i: number) {
+  if (!lyrics?.synced || !canSeek || currentDuration <= 0) return;
+  const line = lyrics.lines[i];
+  if (!line) return;
+  const target = Math.max(0, Math.min(currentDuration - 1, line.time - BASE_LYRIC_LEAD - lyricOffset));
+  window.cinnamon.transport({ cmd: "seek", position: target });
+  // Move our own clock now; the player's confirmation arrives within a second.
+  pendingSeek = { target, at: Date.now() };
+  basePosition = target;
+  basePositionAt = Date.now();
+  syncLyrics(target);
+}
+
+function onLyricClick(els: () => HTMLElement[], e: MouseEvent) {
+  const el = (e.target as HTMLElement).closest<HTMLElement>(".lyric-line");
+  const i = el ? els().indexOf(el) : -1;
+  if (i >= 0) seekToLine(i);
+}
+immLyricsEl.addEventListener("click", (e) => onLyricClick(() => immLyricEls, e));
+
 lyricsEl.addEventListener("click", (e) => {
-  if (!sharing) return;
+  if (!sharing) {
+    onLyricClick(() => lyricEls, e);
+    return;
+  }
   const el = (e.target as HTMLElement).closest<HTMLElement>(".lyric-line");
   const i = el ? lyricEls.indexOf(el) : -1;
   if (i < 0 || !lyrics?.lines[i]?.text.trim()) return;
@@ -1147,6 +1322,40 @@ const closeTrayToggle = $("closeTrayToggle") as HTMLInputElement;
 closeTrayToggle.addEventListener("change", () =>
   window.cinnamon.setCloseToTray(closeTrayToggle.checked)
 );
+// ---- music source (Apple Music / Spotify) ----
+let playerSource: Prefs["playerSource"] = "auto";
+const SOURCE_OPTIONS: { id: Prefs["playerSource"]; label: string; hint: string }[] = [
+  { id: "auto", label: "Auto", hint: "Follows whichever app is playing. With both paused, stays on the last one." },
+  { id: "apple", label: "Apple Music", hint: "Only follows Apple Music, even when Spotify is playing." },
+  { id: "spotify", label: "Spotify", hint: "Only follows the Spotify desktop app." },
+];
+
+function buildSourcePicker() {
+  const seg = $("sourcePicker");
+  seg.innerHTML = "";
+  for (const o of SOURCE_OPTIONS) {
+    const b = document.createElement("button");
+    b.textContent = o.label;
+    b.className = o.id === playerSource ? "selected" : "";
+    b.addEventListener("click", () => {
+      playerSource = o.id;
+      window.cinnamon.setPref("playerSource", o.id);
+      buildSourcePicker();
+    });
+    seg.appendChild(b);
+  }
+  $("sourceHint").textContent = SOURCE_OPTIONS.find((o) => o.id === playerSource)?.hint ?? "";
+}
+
+const scrobbleSpotifyToggle = $("scrobbleSpotifyToggle") as HTMLInputElement;
+scrobbleSpotifyToggle.addEventListener("change", () =>
+  window.cinnamon.setPref("scrobbleSpotify", scrobbleSpotifyToggle.checked)
+);
+const discordSpotifyToggle = $("discordSpotifyToggle") as HTMLInputElement;
+discordSpotifyToggle.addEventListener("change", () =>
+  window.cinnamon.setPref("discordSpotify", discordSpotifyToggle.checked)
+);
+
 const notifyToggle = $("notifyToggle") as HTMLInputElement;
 notifyToggle.addEventListener("change", () =>
   window.cinnamon.setPref("notifyTrack", notifyToggle.checked)
@@ -1159,8 +1368,13 @@ const vizAudioToggle = $("vizAudioToggle") as HTMLInputElement;
 const VIZ_GROUPS = [
   { id: "ambient", label: "Ambient" },
   { id: "spectrum", label: "Spectrum" },
-  { id: "shader", label: "Shader · GPU" },
+  { id: "console", label: "PlayStation style · GPU" },
+  { id: "abstract", label: "Abstract · GPU" },
+  { id: "nature", label: "Nature & space · GPU" },
 ] as const;
+
+const STAR_SVG =
+  '<svg viewBox="0 0 24 24"><path d="M12 3.6l2.6 5.3 5.8.8-4.2 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8L3.6 9.7l5.8-.8z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>';
 
 function buildVizPicker() {
   vizPicker.innerHTML = "";
@@ -1181,11 +1395,32 @@ function buildVizPicker() {
         btn.title = "WebGL isn't available on this system";
       }
       btn.addEventListener("click", () => selectViz(opt.id));
-      row.appendChild(btn);
+      const item = document.createElement("div");
+      item.className = "viz-item";
+      item.append(btn);
+      if (opt.id !== "none") {
+        const star = document.createElement("button");
+        star.className = "viz-star";
+        star.dataset.star = opt.id;
+        star.innerHTML = STAR_SVG;
+        star.title = "Favourite";
+        star.setAttribute("aria-label", `Favourite ${opt.name}`);
+        star.addEventListener("click", () => toggleFavourite(opt.id));
+        item.append(star);
+      }
+      row.appendChild(item);
     }
     wrap.append(label, row);
+    if (group.id === "console") {
+      const note = document.createElement("div");
+      note.className = "hint";
+      note.textContent =
+        "Fan-made tributes in the album cover's colours. All rights in the original designs belong to Sony.";
+      wrap.append(note);
+    }
     vizPicker.appendChild(wrap);
   }
+  renderFavourites();
 }
 
 const QUALITY_OPTIONS: { id: Quality; label: string; hint: string }[] = [
@@ -1218,6 +1453,12 @@ const vizPaletteToggle = $("vizPaletteToggle") as HTMLInputElement;
 vizPaletteToggle.addEventListener("change", () => {
   visualizer.setUsePalette(vizPaletteToggle.checked);
   window.cinnamon.setPref("vizPalette", vizPaletteToggle.checked);
+});
+
+const vizCalmToggle = $("vizCalmToggle") as HTMLInputElement;
+vizCalmToggle.addEventListener("change", () => {
+  visualizer.setCalm(vizCalmToggle.checked);
+  window.cinnamon.setPref("vizCalm", vizCalmToggle.checked);
 });
 
 function buildLayoutPickers() {
@@ -1712,12 +1953,20 @@ $("offsetUp").addEventListener("click", () => nudgeOffset(0.5));
   startupToggle.checked = settings.startWithWindows;
   closeTrayToggle.checked = settings.closeToTray;
   notifyToggle.checked = settings.notifyTrack;
+  playerSource = settings.playerSource;
+  buildSourcePicker();
+  scrobbleSpotifyToggle.checked = settings.scrobbleSpotify;
+  discordSpotifyToggle.checked = settings.discordSpotify;
+  $("searchNote").style.display = "none";
 
   vizMode = normalizeMode(settings.visualizer);
   visualizer.setMode(vizMode);
   if (vizMode !== settings.visualizer) window.cinnamon.setVisualizer(vizMode); // retired mode
   visualizer.syncAccent();
-  $("immVizName").textContent = vizName(vizMode);
+  showVizName(vizMode);
+  // Missing when the page is newer than the main process (a dev reload).
+  vizFavourites = settings.vizFavourites ?? [];
+  vizPoolChoice = settings.vizPool ?? "favourites";
   buildVizPicker();
 
   vizQuality = settings.vizQuality;
@@ -1725,6 +1974,8 @@ $("offsetUp").addEventListener("click", () => nudgeOffset(0.5));
   buildQualityPicker();
   vizPaletteToggle.checked = settings.vizPalette;
   visualizer.setUsePalette(settings.vizPalette);
+  vizCalmToggle.checked = settings.vizCalm ?? false;
+  visualizer.setCalm(vizCalmToggle.checked);
   vizBoost = settings.vizBoost;
   visualizer.setBoost(vizBoost);
   buildBoostPicker();

@@ -169,3 +169,41 @@ export function extractPalette(url: string, count = 4): Promise<RGB[] | null> {
     img.src = url;
   });
 }
+
+/** Width and height of the thumbnail sampleArtwork makes. */
+export const ART_SIZE = 8;
+
+/**
+ * The artwork shrunk to ART_SIZE x ART_SIZE (RGBA bytes, top row first): its real
+ * colours where they sit on the cover, where a palette keeps only a few.
+ * Resolves null if the image can't be sampled.
+ */
+export function sampleArtwork(url: string): Promise<Uint8ClampedArray | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = ART_SIZE;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      if (!ctx) return resolve(null);
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(img, 0, 0, ART_SIZE, ART_SIZE);
+      try {
+        const data = ctx.getImageData(0, 0, ART_SIZE, ART_SIZE).data;
+        // Pale areas are toned down so white details show over them. Done here,
+        // not after the scenes blur it, or edges between pale and dark get a rim.
+        for (let i = 0; i < data.length; i += 4) {
+          const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+          const k = Math.min(1, 150 / Math.max(luma, 1));
+          for (let j = 0; j < 3; j++) data[i + j] *= k;
+        }
+        resolve(data);
+      } catch {
+        resolve(null); // tainted canvas
+      }
+    };
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
