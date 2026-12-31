@@ -23,6 +23,8 @@ interface Persisted {
   captionPos: string; // tl | tr | bl | br (minimal layout caption corner)
   vizCycle: string; // off | track | album: switch visualizer automatically
   vizFavourites: string[]; // starred visualizer ids
+  fsDisplay: string; // current | all | a monitor id
+  fsText: string; // same values: where the title and lyrics go when fsDisplay is all
   vizPool: string; // favourites | all: what the arrows and auto-switch go through
   vizCalm: boolean; // reduce flashing
   onboarded: boolean; // first-run setup finished or skipped
@@ -70,6 +72,8 @@ const DEFAULTS: Persisted = {
   vizCycle: "off",
   vizFavourites: [],
   vizPool: "favourites",
+  fsDisplay: "current",
+  fsText: "current",
   vizCalm: false,
   onboarded: false,
   hotkeys: true,

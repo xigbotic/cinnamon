@@ -1,3 +1,4 @@
+import { BeatDetector, Stitcher } from "./beat";
 import type { AudioFrame } from "./types";
 
 export const BINS = 64;
@@ -71,7 +72,7 @@ export async function listAudioInputs(): Promise<AudioSource[]> {
  * reactive modes still move rather than sitting dead flat.
  */
 export class AudioEngine {
-  private ctx: AudioContext | null = null;
+  private ctx: BaseAudioContext | null = null;
   private analyser: AnalyserNode | null = null;
   // Stereo scope taps, and a long-window analyser that resolves semitones. It's
   // separate because a window that long smears kicks in the main analyser.
@@ -82,6 +83,13 @@ export class AudioEngine {
   private bufR = new Float32Array(0);
   private noteFreq = new Uint8Array(0);
   private noteTarget = new Float32Array(NOTE_COUNT);
+  // A short window that sees a hit sooner than the main one, and the raw samples
+  // the beat detector listens to.
+  private anFast: AnalyserNode | null = null;
+  private fastFreq = new Uint8Array(0);
+  private beats: BeatDetector | null = null;
+  private stitch = new Stitcher();
+  private bufBeat = new Float32Array(0);
   private stream: MediaStream | null = null;
   private freq = new Uint8Array(0);
   private time = new Uint8Array(0);
@@ -161,42 +169,8 @@ export class AudioEngine {
         return false;
       }
       const ctx = new AudioContext();
-      const analyser = ctx.createAnalyser();
-      analyser.fftSize = 4096; // finer low-end resolution
-      analyser.smoothingTimeConstant = 0.72;
-      // Wide window: loud masters push bass above -12 dB, which clipped the
-      // FFT and pinned the bass bars. Auto-gain lifts quiet material instead.
-      analyser.minDecibels = -90;
-      analyser.maxDecibels = -4;
-      const source = ctx.createMediaStreamSource(stream);
-      source.connect(analyser);
-
-      const splitter = ctx.createChannelSplitter(2);
-      source.connect(splitter);
-      const anL = ctx.createAnalyser();
-      const anR = ctx.createAnalyser();
-      anL.fftSize = anR.fftSize = 1024;
-      splitter.connect(anL, 0);
-      splitter.connect(anR, 1);
-
-      const anNotes = ctx.createAnalyser();
-      anNotes.fftSize = 16384; // ~2.9 Hz bins: enough to separate semitones from C2 up
-      anNotes.smoothingTimeConstant = 0.5;
-      anNotes.minDecibels = -90;
-      anNotes.maxDecibels = -4;
-      source.connect(anNotes);
-
       this.stream = stream;
-      this.ctx = ctx;
-      this.analyser = analyser;
-      this.freq = new Uint8Array(analyser.frequencyBinCount);
-      this.time = new Uint8Array(analyser.fftSize);
-      this.anL = anL;
-      this.anR = anR;
-      this.anNotes = anNotes;
-      this.bufL = new Float32Array(anL.fftSize);
-      this.bufR = new Float32Array(anR.fftSize);
-      this.noteFreq = new Uint8Array(anNotes.frequencyBinCount);
+      this.connect(ctx, ctx.createMediaStreamSource(stream));
       return true;
     } catch (e) {
       console.warn("[viz] audio capture failed", e);
@@ -204,13 +178,63 @@ export class AudioEngine {
     }
   }
 
+  /** Builds the analysis graph on a source of sound. */
+  connect(ctx: BaseAudioContext, source: AudioNode) {
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 4096; // finer low-end resolution
+    // Wide window: loud masters push bass above -12 dB, which clipped the
+    // FFT and pinned the bass bars. Auto-gain lifts quiet material instead.
+    analyser.minDecibels = -90;
+    analyser.maxDecibels = -4;
+    source.connect(analyser);
+
+    const splitter = ctx.createChannelSplitter(2);
+    source.connect(splitter);
+    const anL = ctx.createAnalyser();
+    const anR = ctx.createAnalyser();
+    anL.fftSize = anR.fftSize = 1024;
+    splitter.connect(anL, 0);
+    splitter.connect(anR, 1);
+
+    const anNotes = ctx.createAnalyser();
+    anNotes.fftSize = 16384; // ~2.9 Hz bins: enough to separate semitones from C2 up
+    anNotes.smoothingTimeConstant = 0.5;
+    anNotes.minDecibels = -90;
+    anNotes.maxDecibels = -4;
+    source.connect(anNotes);
+
+    const anFast = ctx.createAnalyser();
+    anFast.fftSize = 2048;
+    anFast.smoothingTimeConstant = 0;
+    anFast.minDecibels = -90;
+    anFast.maxDecibels = -4;
+    source.connect(anFast);
+
+    this.anFast = anFast;
+    this.fastFreq = new Uint8Array(anFast.frequencyBinCount);
+    this.beats = new BeatDetector(ctx.sampleRate);
+    this.stitch = new Stitcher();
+    this.bufBeat = new Float32Array(analyser.fftSize);
+    this.ctx = ctx;
+    this.analyser = analyser;
+    this.freq = new Uint8Array(analyser.frequencyBinCount);
+    this.time = new Uint8Array(analyser.fftSize);
+    this.anL = anL;
+    this.anR = anR;
+    this.anNotes = anNotes;
+    this.bufL = new Float32Array(anL.fftSize);
+    this.bufR = new Float32Array(anR.fftSize);
+    this.noteFreq = new Uint8Array(anNotes.frequencyBinCount);
+  }
+
   disable() {
     this.stream?.getTracks().forEach((t) => t.stop());
-    this.ctx?.close().catch(() => {});
+    if (this.ctx instanceof AudioContext) this.ctx.close().catch(() => {});
     this.stream = null;
     this.ctx = null;
     this.analyser = null;
-    this.anL = this.anR = this.anNotes = null;
+    this.anL = this.anR = this.anNotes = this.anFast = null;
+    this.beats = null;
   }
 
   analyze(dt: number, playing: boolean): AudioFrame {
@@ -218,8 +242,11 @@ export class AudioEngine {
     const f = this.frame;
     const raw = this.raw;
 
-    if (this.analyser) {
+    if (this.analyser && this.anFast) {
+      // Per second, not per read, or the bars would lag more at a low frame rate.
+      this.analyser.smoothingTimeConstant = Math.pow(0.72, dt * 60);
       this.analyser.getByteFrequencyData(this.freq as any);
+      this.anFast.getByteFrequencyData(this.fastFreq as any);
       // Log-spaced bins: linear FFT hands almost every bin to the low end.
       const bins = this.freq.length;
       const hzPerBin = (this.ctx?.sampleRate ?? 48000) / 2 / bins;
@@ -231,7 +258,7 @@ export class AudioEngine {
         const lo = Math.max(0, Math.floor(f0 / hzPerBin));
         const hi = Math.min(bins - 1, Math.max(lo + 1, Math.ceil(f1 / hzPerBin)));
         let peak = 0;
-        for (let j = lo; j < hi; j++) peak = Math.max(peak, this.freq[j]);
+        for (let j = lo; j < hi; j++) peak = Math.max(peak, this.freq[j], this.fastFreq[j >> 1]);
         raw[i] = Math.min(1, (peak / 255) * (1 + (i / BINS) * 0.65)); // lift highs
       }
       this.analyser.getByteTimeDomainData(this.time as any);
@@ -260,8 +287,7 @@ export class AudioEngine {
     this.analyzeNotes(dt);
 
     if (this.analyser) this.applyAutoGain(dt);
-    // Real audio gets the bass emphasis; the synthetic idle signal only needs
-    // the flux for beat timing.
+    // Real audio gets the bass emphasis; the synthetic idle signal only needs the flux.
     const bassFlux = this.punchBass(this.analyser !== null);
 
     // Fast attack / slow decay: hits punch, then fall away naturally. Bass bins
@@ -285,17 +311,30 @@ export class AudioEngine {
     f.treble = avg(Math.floor(BINS * 0.55), BINS);
     f.energy = (f.bass + f.mid + f.treble) / 3;
 
-    // Beats fire on bass *onsets* (spectral flux), not bass level: a sustained
-    // 808 holds the level high without re-triggering, but every kick is a jump.
-    // The average is time-based so it behaves the same at 30fps and 144fps.
-    this.cooldown -= dt;
-    if (bassFlux > this.fluxAvg * 1.8 + 0.012 && this.cooldown <= 0) {
-      f.beat = 1;
-      this.cooldown = 0.14;
-    }
-    this.fluxAvg += (bassFlux - this.fluxAvg) * (1 - Math.exp(-dt / 0.6));
     f.beat = Math.max(0, f.beat - dt * 3.6);
+    if (this.analyser ? this.heardBeat() : this.idleBeat(bassFlux, dt)) f.beat = 1;
     return f;
+  }
+
+  /** Whether a drum hit started since the last frame. */
+  private heardBeat(): boolean {
+    this.analyser!.getFloatTimeDomainData(this.bufBeat as any);
+    const from = this.stitch.next(this.bufBeat);
+    if (from < 0) {
+      // First read, or a stall longer than the buffer: start listening afresh.
+      this.beats = new BeatDetector(this.ctx!.sampleRate);
+      return this.beats.process(this.bufBeat);
+    }
+    return this.beats!.process(this.bufBeat, from);
+  }
+
+  /** Without capture there's no sound to listen to, so the made-up signal's rises stand in. */
+  private idleBeat(bassFlux: number, dt: number): boolean {
+    this.cooldown -= dt;
+    const hit = bassFlux > this.fluxAvg * 1.8 + 0.012 && this.cooldown <= 0;
+    if (hit) this.cooldown = 0.14;
+    this.fluxAvg += (bassFlux - this.fluxAvg) * (1 - Math.exp(-dt / 0.6));
+    return hit;
   }
 
   /**
@@ -412,7 +451,7 @@ export class AudioEngine {
   /**
    * Emphasises the low end and adds a transient kick: the frame-to-frame rise
    * in each bass bin is added on top, so onsets jump harder than sustained bass.
-   * Returns the mean bass flux, which drives beat detection.
+   * Returns the mean bass flux, which times the idle signal's beats.
    */
   private punchBass(emphasize: boolean): number {
     const raw = this.raw;

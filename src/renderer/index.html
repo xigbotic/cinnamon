@@ -269,11 +269,22 @@
 
           <div class="setting-group">
             <div class="setting-label">Fullscreen Layout</div>
+            <div id="monitorSetting" hidden>
+              <div class="sub-label">Monitor</div>
+              <div class="seg" id="fsDisplay"></div>
+              <div class="hint" id="fsDisplayHint"></div>
+              <div id="fsTextSetting" hidden>
+                <div class="sub-label">Title and lyrics on</div>
+                <div class="seg" id="fsText"></div>
+                <div class="hint">Other monitors show only the visualizer. Press T in fullscreen to move the text.</div>
+              </div>
+              <div class="sub-label">Layout</div>
+            </div>
             <div class="seg" id="immLayoutPicker"></div>
             <div class="sub-label">Title position (visualizer only)</div>
             <div class="corner-picker" id="captionPosPicker"></div>
             <div class="hint">
-              In fullscreen: L toggles lyrics, K toggles word-by-word, V toggles visualizer-only, ← → switch visualizer.
+              In fullscreen: L toggles lyrics, K toggles word-by-word, V toggles visualizer-only, M moves to the next monitor, ← → switch visualizer.
             </div>
           </div>
 
@@ -528,6 +539,12 @@
           <svg viewBox="0 0 24 24"><path d="M4 18V14M8 18V9M12 18V5M16 18v-7M20 18v-3" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>
         <span class="imm-sep"></span>
+        <button class="imm-tool" id="immMonitorBtn" title="Next monitor (M)" aria-label="Next monitor" hidden>
+          <svg viewBox="0 0 24 24"><path d="M3 5h12v9H3zM6 18h6M9 14v4M18 9h3v9h-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button class="imm-tool" id="immTextBtn" title="Move the title and lyrics to the next monitor (T)" aria-label="Move the title and lyrics to the next monitor" hidden>
+          <svg viewBox="0 0 24 24"><path d="M4 7V5h11v2M9.5 5v13M7 18h5M16 12h5M18.500 9.500L21 12l-2.500 2.500" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
         <button class="imm-tool" id="immExit" title="Exit fullscreen (Esc)">
           <svg viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>

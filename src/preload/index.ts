@@ -55,6 +55,9 @@ const api = {
   onLyricOffset(cb: (seconds: number) => void) {
     ipcRenderer.on("cinnamon:lyric-offset", (_e, v: number) => cb(v));
   },
+  onSettings(cb: (settings: Settings) => void) {
+    ipcRenderer.on("cinnamon:settings", (_e, s: Settings) => cb(s));
+  },
   onPrefs(cb: (prefs: Prefs) => void) {
     ipcRenderer.on("cinnamon:prefs", (_e, p: Prefs) => cb(p));
   },
@@ -130,6 +133,9 @@ const api = {
   windowClose: () => ipcRenderer.send("cinnamon:window-close"),
   toggleFullscreen: () =>
     ipcRenderer.send("cinnamon:window-toggle-fullscreen"),
+  nextMonitor: () => ipcRenderer.send("cinnamon:next-monitor"),
+  nextTextMonitor: () => ipcRenderer.send("cinnamon:next-text-monitor"),
+  showVisualizer: (id: string) => ipcRenderer.send("cinnamon:show-visualizer", id),
   onFullscreen(cb: (isFullscreen: boolean) => void) {
     ipcRenderer.on("cinnamon:fullscreen", (_e, v: boolean) => cb(v));
   },

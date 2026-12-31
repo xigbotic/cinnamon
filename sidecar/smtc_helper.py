@@ -136,6 +136,10 @@ class SmtcBridge:
         timeline = session.get_timeline_properties()
         duration = timeline.end_time.total_seconds()
         position = timeline.position.total_seconds()
+        # Apple Music rounds down to the whole second, so the song is really up
+        # to a second further on. Spotify reports the exact position.
+        whole = abs(position - round(position)) < 0.0005
+        position_step = 1.0 if whole and self.source == "apple" else 0.0
 
         try:
             info = session.get_playback_info()
@@ -148,10 +152,11 @@ class SmtcBridge:
         # SMTC's position is a snapshot frozen at last_updated_time, so a playing
         # track's real position has advanced by (now - last_updated). Correcting
         # this removes the several-second lag that threw lyrics out of sync.
+        now = datetime.now(timezone.utc)
         if is_playing:
             try:
                 last_updated = timeline.last_updated_time
-                drift = (datetime.now(timezone.utc) - last_updated).total_seconds()
+                drift = (now - last_updated).total_seconds()
                 if 0 <= drift < 30:
                     position += drift
                     if duration > 0:
@@ -193,6 +198,8 @@ class SmtcBridge:
             "album": album,
             "duration": duration,
             "position": position,
+            "at": now.timestamp() * 1000,
+            "positionStep": position_step,
             "source": self.source,
             "canSeek": can_seek,
         })

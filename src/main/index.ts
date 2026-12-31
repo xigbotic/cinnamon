@@ -31,6 +31,7 @@ import { Updater } from "./updater";
 import { SleepTimer } from "./sleep";
 import { setHotkeys } from "./hotkeys";
 import { FloatingLyrics } from "./floating";
+import { Fullscreen } from "./fullscreen";
 import { buildDiagnostics } from "./diagnostics";
 import { Thumbar } from "./thumbar";
 import { Stats } from "./stats";
@@ -62,6 +63,15 @@ const thumbar = new Thumbar(
   (cmd) => sidecar?.send({ cmd })
 );
 let isQuitting = false;
+
+const fullscreen = new Fullscreen(
+  () => (win && !win.isDestroyed() ? win : null),
+  () => store.get("fsDisplay"),
+  () => store.get("fsText"),
+  createFullscreenWindow
+);
+/** The visualizer on screen, which auto-switch can make different from the saved one. */
+let shownViz: string | null = null;
 
 // Discord presence uses public URLs per track (SMTC gives bytes only).
 let discordArtUrl: string | undefined;
@@ -219,7 +229,10 @@ function createWindow() {
 
   // Tell the renderer when fullscreen toggles so it can show the immersive view.
   win.on("enter-full-screen", () => win?.webContents.send("cinnamon:fullscreen", true));
-  win.on("leave-full-screen", () => win?.webContents.send("cinnamon:fullscreen", false));
+  win.on("leave-full-screen", () => {
+    win?.webContents.send("cinnamon:fullscreen", false);
+    if (!isQuitting) fullscreen.playerLeft();
+  });
 
   // Close button hides to tray (if enabled) instead of quitting.
   win.on("close", (e) => {
@@ -238,6 +251,33 @@ function createWindow() {
   } else {
     win.loadFile(join(__dirname, "../renderer/index.html"));
   }
+}
+
+/** Fullscreen on a monitor the player isn't on: the same page, opened straight into it. */
+function createFullscreenWindow(d: Electron.Display, visualOnly: boolean, ready: (w: BrowserWindow) => void) {
+  const w = new BrowserWindow({
+    ...d.bounds,
+    frame: false,
+    show: false,
+    backgroundColor: "#0a0a0a",
+    title: "Cinnamon Fullscreen",
+    icon: iconPath(),
+    webPreferences: {
+      preload: join(__dirname, "../preload/index.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+    },
+  });
+  w.webContents.on("did-finish-load", () => {
+    if (lastState) w.webContents.send("cinnamon:state", lastState);
+    if (lastArtwork) w.webContents.send("cinnamon:artwork", lastArtwork);
+    w.webContents.send("cinnamon:lyrics", lastLyrics);
+    w.webContents.send("cinnamon:track-info", lastTrackInfo);
+  });
+  w.once("ready-to-show", () => ready(w));
+  loadRenderer(w, "index.html", { monitor: "1", ...(visualOnly && { visualOnly: "1" }) });
+  return w;
 }
 
 async function onTrackForLyrics(state: NowPlaying) {
@@ -290,6 +330,7 @@ function scheduleTrackNotification(state: NowPlaying) {
   notifyTimer = setTimeout(async () => {
     if (lastState?.track !== track || !lastState.playing) return;
     if (win && !win.isDestroyed() && win.isVisible() && win.isFocused()) return;
+    if (fullscreen.windows.length) return; // the track is already on show
     if (!Notification.isSupported()) return;
     const artist = lastState.artist ?? "";
     const album = lastState.album ?? "";
@@ -359,6 +400,8 @@ function prefs(): Prefs {
     vizFavourites: store.get("vizFavourites"),
     vizPool: store.get("vizPool") as Prefs["vizPool"],
     vizCalm: store.get("vizCalm"),
+    fsDisplay: store.get("fsDisplay"),
+    fsText: store.get("fsText"),
     onboarded: store.get("onboarded"),
     hotkeys: store.get("hotkeys"),
     floatingLyrics: store.get("floatingLyrics"),
@@ -370,6 +413,36 @@ function prefs(): Prefs {
     scrobbleSpotify: store.get("scrobbleSpotify"),
     discordSpotify: store.get("discordSpotify"),
   };
+}
+
+function settings(w: BrowserWindow): Settings {
+  return {
+    ...prefs(),
+    theme: store.get("theme"),
+    customThemes: store.get("customThemes"),
+    startWithWindows: store.get("startWithWindows"),
+    lyricOffset: store.get("lyricOffset"),
+    closeToTray: store.get("closeToTray"),
+    visualizer: store.get("visualizer"),
+    visualizerAudio: store.get("visualizerAudio"),
+    visualizerAudioDevice: store.get("visualizerAudioDevice"),
+    discordEnabled: store.get("discordEnabled"),
+    discordClientId: store.get("discordClientId"),
+    discordUseCustomId: !!store.get("discordUseCustomId"),
+    discord: discordConfig(),
+    monitors: fullscreen.monitors(),
+    visualOnly: fullscreen.visualOnly(w),
+    version: app.getVersion(),
+  };
+}
+
+/** Keeps the player and any extra fullscreen windows alike. `from` made the change. */
+function syncSettings(from?: Electron.WebContents) {
+  for (const w of [win, ...fullscreen.windows]) {
+    if (!w || w.isDestroyed() || w.webContents === from) continue;
+    const s = settings(w);
+    w.webContents.send("cinnamon:settings", { ...s, visualizer: shownViz ?? s.visualizer });
+  }
 }
 
 /** Side effects for preferences the main process acts on. */
@@ -389,6 +462,13 @@ function applyPref(key: keyof Prefs) {
       break;
     case "playerSource":
       sidecar?.send({ cmd: "source", source: store.get("playerSource") as Prefs["playerSource"] });
+      break;
+    case "fsDisplay":
+      fullscreen.place(); // moves it straight away if it's open
+      syncSettings();
+      break;
+    case "fsText":
+      syncSettings();
       break;
     case "discordSpotify":
       if (lastState) updateDiscordForTrack(lastState);
@@ -524,10 +604,10 @@ function startSidecar() {
 }
 
 // ---- mini player ----
-function loadRenderer(w: BrowserWindow, page: string) {
+function loadRenderer(w: BrowserWindow, page: string, query: Record<string, string> = {}) {
   const devUrl = process.env["ELECTRON_RENDERER_URL"];
-  if (devUrl) w.loadURL(`${devUrl}/${page}`);
-  else w.loadFile(join(__dirname, `../renderer/${page}`));
+  if (devUrl) w.loadURL(`${devUrl}/${page}?${new URLSearchParams(query)}`);
+  else w.loadFile(join(__dirname, `../renderer/${page}`), { query });
 }
 
 function replayToMini() {
@@ -792,9 +872,19 @@ app.whenReady().then(() => {
   ipcMain.on("cinnamon:window-minimize", () => win?.minimize());
   ipcMain.on("cinnamon:window-close", () => win?.close());
   ipcMain.on("cinnamon:window-toggle-fullscreen", () => {
-    if (!win) return;
-    win.setFullScreen(!win.isFullScreen());
+    fullscreen.toggle();
+    syncSettings(); // the player may have moved to another monitor since
   });
+  ipcMain.on("cinnamon:next-monitor", () => setPref("fsDisplay", fullscreen.next()));
+  ipcMain.on("cinnamon:next-text-monitor", () => setPref("fsText", fullscreen.nextText()));
+  // Monitors plugged in, unplugged or rearranged.
+  const monitorsChanged = () => {
+    fullscreen.place();
+    syncSettings();
+  };
+  screen.on("display-added", monitorsChanged);
+  screen.on("display-removed", monitorsChanged);
+  screen.on("display-metrics-changed", monitorsChanged);
   ipcMain.on("cinnamon:mini-hide", () => hideMini());
 
   ipcMain.handle("cinnamon:lastfm-connect", async () => {
@@ -894,31 +984,23 @@ app.whenReady().then(() => {
     playDeepLink(deepLink)
   );
 
-  ipcMain.handle("cinnamon:get-settings", (): Settings => ({
-    ...prefs(),
-    theme: store.get("theme"),
-    customThemes: store.get("customThemes"),
-    startWithWindows: store.get("startWithWindows"),
-    lyricOffset: store.get("lyricOffset"),
-    closeToTray: store.get("closeToTray"),
-    visualizer: store.get("visualizer"),
-    visualizerAudio: store.get("visualizerAudio"),
-    visualizerAudioDevice: store.get("visualizerAudioDevice"),
-    discordEnabled: store.get("discordEnabled"),
-    discordClientId: store.get("discordClientId"),
-    discordUseCustomId: !!store.get("discordUseCustomId"),
-    discord: discordConfig(),
-    version: app.getVersion(),
-  }));
-  ipcMain.handle("cinnamon:set-lyric-offset", (_e, seconds: number) => {
+  ipcMain.handle("cinnamon:get-settings", (e): Settings => {
+    const s = settings(BrowserWindow.fromWebContents(e.sender)!);
+    // Fullscreen on another monitor opens on what the player is showing.
+    const extra = fullscreen.windows.some((w) => w.webContents === e.sender);
+    return extra && shownViz ? { ...s, visualizer: shownViz } : s;
+  });
+  ipcMain.handle("cinnamon:set-lyric-offset", (e, seconds: number) => {
     store.set("lyricOffset", seconds);
+    syncSettings(e.sender);
     broadcast("cinnamon:lyric-offset", seconds); // floating lyrics follow the nudge
   });
-  ipcMain.handle("cinnamon:set-theme", (_e, theme: string) =>
-    store.set("theme", theme)
-  );
+  ipcMain.handle("cinnamon:set-theme", (e, theme: string) => {
+    store.set("theme", theme);
+    syncSettings(e.sender);
+  });
   // Theme editor: validate everything, since it's written straight to disk.
-  ipcMain.handle("cinnamon:set-custom-themes", (_e, themes: unknown) => {
+  ipcMain.handle("cinnamon:set-custom-themes", (e, themes: unknown) => {
     const hex = (v: unknown) => typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v);
     const KEYS = ["bg", "card", "border", "text", "textDim", "textFaint", "accent"] as const;
     if (!Array.isArray(themes) || themes.length > 24) return;
@@ -934,6 +1016,7 @@ app.whenReady().then(() => {
       });
     }
     store.set("customThemes", clean);
+    syncSettings(e.sender);
   });
   ipcMain.handle("cinnamon:set-startup", (_e, enabled: boolean) => {
     store.set("startWithWindows", enabled);
@@ -942,15 +1025,23 @@ app.whenReady().then(() => {
   ipcMain.handle("cinnamon:set-close-to-tray", (_e, enabled: boolean) =>
     store.set("closeToTray", enabled)
   );
-  ipcMain.handle("cinnamon:set-visualizer", (_e, id: string) =>
-    store.set("visualizer", id)
-  );
-  ipcMain.handle("cinnamon:set-visualizer-audio", (_e, enabled: boolean) =>
-    store.set("visualizerAudio", enabled)
-  );
-  ipcMain.handle("cinnamon:set-visualizer-audio-device", (_e, id: string) =>
-    store.set("visualizerAudioDevice", id)
-  );
+  ipcMain.handle("cinnamon:set-visualizer", (e, id: string) => {
+    store.set("visualizer", id);
+    shownViz = id;
+    syncSettings(e.sender);
+  });
+  ipcMain.on("cinnamon:show-visualizer", (e, id: string) => {
+    shownViz = id;
+    syncSettings(e.sender);
+  });
+  ipcMain.handle("cinnamon:set-visualizer-audio", (e, enabled: boolean) => {
+    store.set("visualizerAudio", enabled);
+    syncSettings(e.sender);
+  });
+  ipcMain.handle("cinnamon:set-visualizer-audio-device", (e, id: string) => {
+    store.set("visualizerAudioDevice", id);
+    syncSettings(e.sender);
+  });
 
   // Generic preference writes, restricted to known keys and allowed values so
   // the renderer can't write arbitrary store entries.
@@ -974,15 +1065,21 @@ app.whenReady().then(() => {
     scrobbleSpotify: [true, false],
     discordSpotify: [true, false],
   };
-  ipcMain.handle("cinnamon:set-pref", (_e, key: keyof Prefs, value: unknown) => {
+  ipcMain.handle("cinnamon:set-pref", (e, key: keyof Prefs, value: unknown) => {
     if (key === "vizFavourites") {
       const ok = Array.isArray(value) && value.length <= 200 && value.every((v) => /^[a-z0-9]{1,30}$/.test(String(v)));
       if (ok) setPref(key, [...new Set(value.map(String))]);
+      syncSettings(e.sender);
+      return;
+    }
+    if (key === "fsDisplay" || key === "fsText") {
+      if (typeof value === "string" && /^(current|all|-?\d{1,20})$/.test(value)) setPref(key, value);
       return;
     }
     const allowed = PREF_VALUES[key];
     if (!allowed || !allowed.includes(value)) return;
     setPref(key, value as never);
+    syncSettings(e.sender);
   });
   ipcMain.handle("cinnamon:set-discord-enabled", async (_e, enabled: boolean) => {
     store.set("discordEnabled", enabled);

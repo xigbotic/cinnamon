@@ -1,5 +1,6 @@
 import "./lyrics.css";
 import type { CinnamonApi, Lyrics, NowPlaying } from "../../../shared/types";
+import { PlayerClock } from "./clock";
 import { lineWords, buildWordSpans, paintWords, type WordTiming } from "./karaoke";
 
 declare global {
@@ -8,8 +9,7 @@ declare global {
   }
 }
 
-// Same universal lead as the main lyrics view (LRCLIB runs ~1s behind Apple's
-// masters); the user's offset stacks on top.
+// Same lead as the main lyrics view (see main.ts); the user's offset is added on top.
 const BASE_LYRIC_LEAD = 1.0;
 
 const currentEl = document.getElementById("current")!;
@@ -20,20 +20,12 @@ let lyrics: Lyrics | null = null;
 let offset = 0;
 let track: string | null = null;
 let artist = "";
-let duration = 0;
 let playing = false;
-let basePos = 0;
-let basePosAt = 0;
+const clock = new PlayerClock();
 let shownIdx = -2; // -2 = nothing rendered yet
 let karaoke = true;
 let words: WordTiming[] = [];
 let spans: HTMLElement[] = [];
-
-function estimate(): number {
-  let est = basePos + (playing ? (Date.now() - basePosAt) / 1000 : 0);
-  if (duration > 0) est = Math.min(est, duration);
-  return est;
-}
 
 function setLine(el: HTMLElement, text: string, animate: boolean) {
   if (el.textContent === text) return;
@@ -62,7 +54,7 @@ function tick() {
     showTitle();
     return;
   }
-  const p = estimate() + offset + BASE_LYRIC_LEAD;
+  const p = clock.position() + offset + BASE_LYRIC_LEAD;
   let idx = -1;
   for (let i = 0; i < lyrics.lines.length; i++) {
     if (lyrics.lines[i].time <= p) idx = i;
@@ -82,24 +74,17 @@ function tick() {
 
 function karaokeFrame() {
   requestAnimationFrame(karaokeFrame);
-  if (spans.length) paintWords(spans, words, estimate() + offset + BASE_LYRIC_LEAD);
+  tick();
+  if (spans.length) paintWords(spans, words, clock.position() + offset + BASE_LYRIC_LEAD);
 }
 requestAnimationFrame(karaokeFrame);
 
 window.cinnamon.onState((s: NowPlaying) => {
-  const incoming = s.position ?? 0;
-  const prev = estimate();
   const changed = s.track !== track;
-  const wasPlaying = playing;
   track = s.track;
   artist = s.artist ?? "";
-  duration = s.duration ?? 0;
   playing = s.playing;
-  // Whole-second SMTC ticks can land behind the interpolated clock; only let it
-  // go backwards for a real seek, resume or track change.
-  basePos =
-    changed || !wasPlaying || Math.abs(incoming - prev) > 2.5 ? incoming : Math.max(incoming, prev);
-  basePosAt = Date.now();
+  clock.report(s, changed);
   if (changed) shownIdx = -2;
 });
 
@@ -125,4 +110,3 @@ window.cinnamon.onPrefs((p) => {
   }
 });
 
-setInterval(tick, 100);

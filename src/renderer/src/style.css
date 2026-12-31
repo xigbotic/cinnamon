@@ -914,6 +914,9 @@ body {
   border: 1px solid #ffffff12;
   transition: opacity 0.35s ease, transform 0.35s ease;
 }
+.imm-tool[hidden] {
+  display: none;
+}
 .imm-tool {
   width: 36px;
   height: 36px;
@@ -1073,11 +1076,18 @@ body {
 .immersive.layout-player .imm-left {
   flex: 1 1 100%;
 }
+/* The title and lyrics are on another monitor. */
+.immersive.visual-only .imm-left,
+.immersive.visual-only .imm-right,
+.immersive.visual-only .imm-caption {
+  display: none !important;
+}
 /* Visualizer only: just the title and artist in a corner. */
 .immersive.layout-minimal .imm-left,
 .immersive.layout-minimal .imm-right {
   display: none;
 }
+.immersive.visual-only .imm-scrim,
 .immersive.layout-minimal .imm-scrim {
   background: radial-gradient(ellipse at 50% 50%, transparent 35%, var(--bg) 100%);
 }

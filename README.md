@@ -45,6 +45,7 @@ alongside the music app you already use.
 **Fullscreen and visualizers**
 
 - Immersive fullscreen with lyrics, or a visualizer-only mode
+- Fullscreen on whichever monitor you choose, or all of them, with the player still usable
 - 38 visualizers, from spectrum bars to GPU scenes such as PlayStation-style menus,
   northern lights and thunderstorms, with quality settings
 - Star your favourite visualizers and cycle through just those, or all of them
@@ -105,7 +106,8 @@ These work from any app. Turn them off in Settings → Keyboard Shortcuts.
 | `Ctrl` `Alt` `C` | Show Cinnamon |
 
 In fullscreen: `←` / `→` change visualizer, `F` stars it, `L` toggles lyrics, `K`
-toggles word-by-word highlighting, `V` switches to visualizer-only, and `Esc` exits.
+toggles word-by-word highlighting, `V` switches to visualizer-only, `M` moves to
+the next monitor, `T` moves the title and lyrics when it's on all of them, and `Esc` exits.
 
 ## Privacy
 
@@ -145,9 +147,11 @@ Scrobbling needs a Last.fm API account. Create one at
 | --- | --- |
 | `npm run dev` | Runs the app with hot reload |
 | `npm run typecheck` | Type-checks the main and renderer code |
+| `npm test` | Runs the automatic tests |
 | `npm run sidecar:build` | Builds the helper into a standalone `.exe` (needed before packaging) |
 | `npm run dist` | Builds the installer into `release/` |
-| `npm run release` | Builds and publishes a GitHub release (needs a `GH_TOKEN` env var) |
+| `npm run prepare-release 0.2.1` | Gets a release ready to publish (see below) |
+| `npm run release` | Builds and publishes a GitHub release straight away, without the checks below (needs a `GH_TOKEN` env var) |
 
 In development the helper runs straight from `sidecar/smtc_helper.py` using the
 Python on your `PATH`, or the one set as `CINNAMON_PYTHON` in `.env`. Once
@@ -155,9 +159,19 @@ you've run `sidecar:build`, the compiled `.exe` is used instead.
 
 ### Releasing an update
 
-Bump `version` in `package.json`, then run `npm run release` with a GitHub token
-that can write to this repo. Installed copies download the new version in the
-background and offer a restart.
+1. As you make changes, add a line for each under **Next** in
+   [CHANGELOG.md](CHANGELOG.md).
+2. Run `npm run prepare-release 0.2.1` with the new version (needs Node.js 22+).
+   It runs the typecheck and tests, rebuilds the helper if its code changed, sets
+   the version, builds the installer and checks that the packaged app starts. If
+   anything fails, the version and changelog go back to how they were.
+3. Try the installer from `release/v0.2.1/`, then commit and push.
+4. Draft a GitHub release with the tag `v0.2.1` and the text of `RELEASE_NOTES.md`,
+   attach the other three files from that folder, and publish it.
+
+Installed copies download the new version in the background and offer a restart.
+Use `0.2.x` for fixes and `0.x.0` for new features. A version like `0.2.1-dev.1`
+makes a test build to send to people, and leaves the version and changelog alone.
 
 ### Project layout
 
@@ -167,6 +181,8 @@ src/preload/    The bridge that exposes the app's API to the UI
 src/renderer/   The UI: main window, mini player, floating lyrics, visualizers (src/viz/)
 shared/         Types shared by all of the above
 sidecar/        Python helper that reads Windows' media session
+scripts/        Release and packaging scripts
+tests/          Automatic tests
 ```
 
 ## Credits

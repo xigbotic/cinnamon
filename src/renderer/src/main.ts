@@ -22,6 +22,7 @@ import {
 } from "./viz";
 import { HOTKEYS } from "../../../shared/hotkeys";
 import { renderCard, type CardFormat } from "./card";
+import { PlayerClock } from "./clock";
 import { lineWords, buildWordSpans, clearWordSpans, paintWords, type WordTiming } from "./karaoke";
 import type {
   NowPlaying,
@@ -31,6 +32,7 @@ import type {
   SearchResult,
   CinnamonApi,
   Prefs,
+  MonitorInfo,
   TrackInfo,
   SleepStatus,
   UpdateStatus,
@@ -68,7 +70,11 @@ const visualizer = new Visualizer(
   $("vizCanvas") as HTMLCanvasElement,
   $("vizGl") as HTMLCanvasElement
 );
-let immersiveOpen = false;
+/** This window is only for fullscreen, on a monitor the player isn't on. */
+const EXTRA_MONITOR = new URLSearchParams(location.search).has("monitor");
+let immersiveOpen = EXTRA_MONITOR;
+immersiveEl.classList.toggle("open", EXTRA_MONITOR);
+immersiveEl.classList.toggle("visual-only", new URLSearchParams(location.search).has("visualOnly"));
 let vizMode = "aurora";
 let vizQuality: Quality = "medium";
 let immLayout: Prefs["immLayout"] = "full";
@@ -238,6 +244,8 @@ $("immVizPrev").addEventListener("click", () => cycleViz(-1));
 $("immVizNext").addEventListener("click", () => cycleViz(1));
 $("immVizStar").addEventListener("click", () => toggleFavourite(vizMode, true));
 $("immLyricsBtn").addEventListener("click", toggleLyrics);
+$("immMonitorBtn").addEventListener("click", () => window.cinnamon.nextMonitor());
+$("immTextBtn").addEventListener("click", () => window.cinnamon.nextTextMonitor());
 $("immMinimalBtn").addEventListener("click", toggleMinimal);
 
 document.addEventListener("keydown", (e) => {
@@ -255,6 +263,12 @@ document.addEventListener("keydown", (e) => {
     case "f": case "F":
       if (e.ctrlKey || e.altKey || e.metaKey) return;
       toggleFavourite(vizMode, true);
+      break;
+    case "m": case "M":
+      if (monitors.length > 1) window.cinnamon.nextMonitor();
+      break;
+    case "t": case "T":
+      if (monitors.length > 1 && fsDisplay === "all") window.cinnamon.nextTextMonitor();
       break;
     case "ArrowRight": cycleViz(1); break;
     case "ArrowLeft": cycleViz(-1); break;
@@ -323,6 +337,9 @@ function unionRect(rects: (DOMRect | null)[]) {
  * everything backs off around the text (most on the line being sung).
  */
 visualizer.setLayoutProvider((): VizLayout => {
+  if (immersiveEl.classList.contains("visual-only")) {
+    return { focus: null, protect: [], feather: 300, intensity: 1 }; // no text to keep clear
+  }
   if (immLayout === "minimal") {
     // The words alone: the caption's own box has wide padding round them.
     const words = unionRect([contentRect($("capTrack")), contentRect($("capArtist"))]);
@@ -405,19 +422,14 @@ const SOURCE_NAMES = { apple: "APPLE MUSIC", spotify: "SPOTIFY" } as const;
 
 // Interpolation state: we get ticks ~once/second but advance position locally
 // between them so the progress bar and lyric highlight move smoothly and in time.
-let basePosition = 0;
-let basePositionAt = 0;
+const clock = new PlayerClock();
 let statePlaying = false;
-
-function estimatedPosition(): number {
-  let est = basePosition;
-  if (statePlaying) est += (Date.now() - basePositionAt) / 1000;
-  if (currentDuration > 0) est = Math.min(est, currentDuration);
-  return est;
-}
 
 let vizCycle: Prefs["vizCycle"] = "off";
 let currentAlbum: string | null = null;
+let fsDisplay = "current";
+let fsText = "current";
+let monitors: MonitorInfo[] = [];
 
 /**
  * Auto-switch picks a different visualizer at random when the track (or
@@ -427,18 +439,19 @@ function maybeAutoSwitchViz(prevTrack: string | null, next: NowPlaying) {
   const album = next.album ?? "";
   const albumChanged = album !== currentAlbum;
   currentAlbum = album;
+  if (EXTRA_MONITOR) return; // the player picks, and tells this window
   if (vizCycle === "off" || vizMode === "none" || prevTrack === null) return;
   if (vizCycle === "album" && !albumChanged) return;
   const ids = vizPool().filter((id) => id !== vizMode);
   if (ids.length === 0) return;
-  selectViz(ids[Math.floor(Math.random() * ids.length)], immersiveOpen, false);
+  const id = ids[Math.floor(Math.random() * ids.length)];
+  selectViz(id, immersiveOpen, false);
+  window.cinnamon.showVisualizer?.(id); // missing in an older main process (a dev reload)
 }
 
 function render(state: NowPlaying) {
   const incoming = state.position ?? 0;
   const trackChanged = state.track !== currentTrack;
-  const prevEstimate = estimatedPosition(); // must read before we overwrite base
-  const wasPlaying = statePlaying;
 
   statePlaying = state.playing;
   currentDuration = state.duration ?? 0;
@@ -459,26 +472,13 @@ function render(state: NowPlaying) {
     const settled = Math.abs(incoming - pendingSeek.target) < 3;
     if (settled || Date.now() - pendingSeek.at > 3000) pendingSeek = null;
     else {
-      if (wasPlaying !== state.playing) {
-        // Paused/resumed mid-jump: continue from where our clock is now.
-        basePosition = prevEstimate;
-        basePositionAt = Date.now();
-      }
+      clock.setPlaying(state.playing);
       updatePlayIcons();
       return;
     }
   }
 
-  // SMTC reports position in whole seconds, so a fresh tick can land slightly
-  // *behind* our smoothly interpolated clock. Accepting it verbatim rewinds the
-  // lyric highlight for a frame before it catches up again. Only allow the
-  // clock to move backwards for a genuine seek / track change / resume.
-  const isSeek = Math.abs(incoming - prevEstimate) > 2.5;
-  basePosition =
-    trackChanged || !wasPlaying || isSeek
-      ? incoming
-      : Math.max(incoming, prevEstimate);
-  basePositionAt = Date.now();
+  clock.report(state, trackChanged);
 
   if (!state.track) {
     trackEl.textContent = "No media";
@@ -522,7 +522,7 @@ function render(state: NowPlaying) {
 
 // Smooth 5x/second update driven by the interpolated clock.
 setInterval(() => {
-  const pos = estimatedPosition();
+  const pos = clock.position();
   if (currentDuration > 0) {
     const pct = Math.min(100, (pos / currentDuration) * 100);
     progressEl.style.width = `${pct}%`;
@@ -757,8 +757,9 @@ window.cinnamon.onLyrics((l) => {
 });
 
 let lyricOffset = 0;
-// LRCLIB timestamps run ~1s behind Apple's masters across the board; bake in a
-// universal lead so lyrics are on-sync by default. User offset stacks on top.
+// Lyrics run this far ahead of the position the player reports. It's set by ear:
+// the lyric sources themselves agree with each other to within a few hundredths
+// of a second. The user's own offset is added on top.
 const BASE_LYRIC_LEAD = 1.0;
 
 function syncLyrics(position: number) {
@@ -1017,8 +1018,7 @@ function seekToLine(i: number) {
   window.cinnamon.transport({ cmd: "seek", position: target });
   // Move our own clock now; the player's confirmation arrives within a second.
   pendingSeek = { target, at: Date.now() };
-  basePosition = target;
-  basePositionAt = Date.now();
+  clock.jump(target);
   syncLyrics(target);
 }
 
@@ -1118,16 +1118,20 @@ function setKaraokeLine(prev: number, next: number) {
   if (!karaokeOn || !lyrics?.synced || next < 0) return;
   karaokeWords = lineWords(lyrics, next);
   if (karaokeWords.length === 0) return;
-  karaokeSpans = [lyricEls[next], immLyricEls[next]]
-    .filter((el): el is HTMLElement => !!el)
-    .map((el) => buildWordSpans(el, karaokeWords));
+  karaokeSpans = [lyricEls[next], immLyricEls[next]].map((el) =>
+    el ? buildWordSpans(el, karaokeWords) : []
+  );
 }
 
 function karaokeFrame() {
   requestAnimationFrame(karaokeFrame);
+  const position = clock.position();
+  syncLyrics(position); // every frame, so a line's first word isn't late
   if (!karaokeSpans.length) return;
-  const p = estimatedPosition() + lyricOffset + BASE_LYRIC_LEAD;
-  for (const spans of karaokeSpans) paintWords(spans, karaokeWords, p);
+  const p = position + lyricOffset + BASE_LYRIC_LEAD;
+  // Only the copy on screen: the main list and the fullscreen one are separate.
+  const spans = karaokeSpans[immersiveOpen ? 1 : 0];
+  if (spans) paintWords(spans, karaokeWords, p);
 }
 requestAnimationFrame(karaokeFrame);
 
@@ -1494,6 +1498,44 @@ function buildLayoutPickers() {
   }
 }
 
+/** Which monitor fullscreen uses, and which has the text. Hidden when there's only one. */
+function buildMonitorPicker() {
+  const everywhere = fsDisplay === "all";
+  $("monitorSetting").hidden = $("immMonitorBtn").hidden = monitors.length < 2;
+  $("fsTextSetting").hidden = $("immTextBtn").hidden = monitors.length < 2 || !everywhere;
+  const all = monitors.length === 2 ? "Both" : "All";
+
+  const fill = (key: "fsDisplay" | "fsText", value: string, pick: (id: string) => void) => {
+    const known = value === "all" || monitors.some((m) => m.id === value);
+    const chosen = known ? value : "current";
+    const seg = $(key);
+    seg.innerHTML = "";
+    for (const o of [{ id: "current", name: "Same as player" }, ...monitors, { id: "all", name: all }]) {
+      const b = document.createElement("button");
+      b.textContent = o.name;
+      b.className = o.id === chosen ? "selected" : "";
+      b.addEventListener("click", () => {
+        pick(o.id);
+        buildMonitorPicker();
+        window.cinnamon.setPref(key, o.id);
+      });
+      seg.appendChild(b);
+    }
+    return chosen;
+  };
+  const chosen = fill("fsDisplay", fsDisplay, (id) => (fsDisplay = id));
+  fill("fsText", fsText, (id) => (fsText = id));
+
+  const monitor = monitors.find((m) => m.id === chosen);
+  $("fsDisplayHint").textContent = monitor
+    ? `${monitor.detail}. The player stays open if it's on another monitor.`
+    : everywhere
+      ? "The same visualizer on every monitor. Uses more of your graphics card."
+      : fsDisplay === "current"
+        ? "Opens on whichever monitor the player is on."
+        : "The monitor you picked isn't connected, so fullscreen opens on the player's.";
+}
+
 const vizDevice = $("vizDevice") as HTMLSelectElement;
 const vizLevel = $("vizLevel");
 
@@ -1805,6 +1847,70 @@ window.cinnamon.onPrefs((p) => {
   buildHotkeyList();
 });
 
+/** Follows changes made in another window (see EXTRA_MONITOR). */
+window.cinnamon.onSettings?.((s) => {
+  if (s.theme !== selectedTheme || JSON.stringify(s.customThemes) !== JSON.stringify(customThemes)) {
+    customThemes = s.customThemes;
+    setCustomThemes(customThemes);
+    selectedTheme = s.theme;
+    applyTheme(selectedTheme);
+    if (isDynamic(selectedTheme)) applyDynamicAccent();
+    visualizer.syncAccent();
+    buildThemePicker();
+  }
+  fsDisplay = s.fsDisplay;
+  fsText = s.fsText;
+  monitors = s.monitors;
+  immersiveEl.classList.toggle("visual-only", s.visualOnly);
+  buildMonitorPicker();
+
+  vizFavourites = s.vizFavourites;
+  vizPoolChoice = s.vizPool;
+  renderFavourites();
+  const mode = normalizeMode(s.visualizer);
+  if (mode !== vizMode) selectViz(mode, false, false);
+  if (s.vizQuality !== vizQuality) {
+    vizQuality = s.vizQuality;
+    visualizer.setQuality(vizQuality);
+    buildQualityPicker();
+  }
+  if (s.vizPalette !== vizPaletteToggle.checked) {
+    vizPaletteToggle.checked = s.vizPalette;
+    visualizer.setUsePalette(s.vizPalette);
+  }
+  if (s.vizCalm !== vizCalmToggle.checked) {
+    vizCalmToggle.checked = s.vizCalm;
+    visualizer.setCalm(s.vizCalm);
+  }
+  if (s.vizBoost !== vizBoost) {
+    vizBoost = s.vizBoost;
+    visualizer.setBoost(vizBoost);
+    buildBoostPicker();
+  }
+  vizCycle = s.vizCycle;
+  buildCyclePicker();
+
+  if (s.immLayout !== immLayout || s.captionPos !== captionPos) {
+    immLayout = s.immLayout;
+    if (immLayout !== "minimal") lastWithPlayer = immLayout;
+    captionPos = s.captionPos;
+    applyImmLayout();
+  }
+  if (s.karaoke !== karaokeOn) {
+    karaokeOn = s.karaoke;
+    setKaraokeLine(activeLineIdx, activeLineIdx);
+    renderKaraokeControls();
+  }
+  lyricOffset = s.lyricOffset;
+  updateOffsetLabel();
+  if (s.visualizerAudio !== vizAudioToggle.checked || s.visualizerAudioDevice !== (vizDevice.value || "loopback")) {
+    vizAudioToggle.checked = s.visualizerAudio;
+    vizDevice.value = s.visualizerAudioDevice;
+    if (s.visualizerAudio) startCapture();
+    else visualizer.disableAudio();
+  }
+});
+
 // ---- first-run setup ----
 const onboardEl = $("onboard");
 const ONBOARD_STEPS = 5;
@@ -1981,7 +2087,13 @@ $("offsetUp").addEventListener("click", () => nudgeOffset(0.5));
   buildBoostPicker();
   vizCycle = settings.vizCycle;
   buildCyclePicker();
+  fsDisplay = settings.fsDisplay ?? "current";
+  fsText = settings.fsText ?? "current";
+  immersiveEl.classList.toggle("visual-only", !!settings.visualOnly);
+  monitors = settings.monitors ?? [];
+  buildMonitorPicker();
   karaokeOn = settings.karaoke;
+  if (activeLineIdx >= 0) setKaraokeLine(activeLineIdx, activeLineIdx); // lyrics can arrive first
   renderKaraokeControls();
 
   floatToggle.checked = settings.floatingLyrics;
@@ -2019,5 +2131,6 @@ $("offsetUp").addEventListener("click", () => nudgeOffset(0.5));
   lyricOffset = settings.lyricOffset;
   updateOffsetLabel();
   buildThemePicker();
-  if (!settings.onboarded) openOnboarding();
+  if (!settings.onboarded && !EXTRA_MONITOR) openOnboarding();
+  syncVizRunning(); // on another monitor this window is fullscreen from the start
 })();

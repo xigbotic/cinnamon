@@ -13,6 +13,10 @@ export interface NowPlaying {
   album?: string;
   duration?: number; // seconds; 0 for radio (no known length)
   position?: number; // seconds
+  /** When `position` was true, in ms since 1970. */
+  at?: number;
+  /** The song is between `position` and this many seconds past it (1 when the player rounds down). */
+  positionStep?: number;
 }
 
 export interface Artwork {
@@ -184,6 +188,10 @@ export interface Prefs {
   vizPool: "favourites" | "all";
   /** Softens beat flashes and spaces out lightning and fireworks. */
   vizCalm: boolean;
+  /** Where fullscreen goes: "current" (the player's monitor), "all", or a monitor's id. */
+  fsDisplay: string;
+  /** With fullscreen on every monitor, the one showing the title and lyrics. Same values as fsDisplay. */
+  fsText: string;
   onboarded: boolean;
   hotkeys: boolean;
   floatingLyrics: boolean;
@@ -197,6 +205,12 @@ export interface Prefs {
   scrobbleSpotify: boolean;
   /** Off by default: Discord shows Spotify activity natively. */
   discordSpotify: boolean;
+}
+
+export interface MonitorInfo {
+  id: string;
+  name: string; // "Monitor 1", counted from the left
+  detail: string; // model and size
 }
 
 /** Snapshot the renderer adds to the diagnostics report. */
@@ -227,6 +241,9 @@ export interface Settings extends Prefs {
   discordClientId: string;
   discordUseCustomId: boolean;
   discord: DiscordConfig;
+  monitors: MonitorInfo[];
+  /** This window shows only the visualizer; the title and lyrics are on another monitor. */
+  visualOnly: boolean;
   version: string;
 }
 
@@ -251,6 +268,8 @@ export interface CinnamonApi {
   onLyrics(cb: (lyrics: Lyrics | null) => void): void;
   onLyricOffset(cb: (seconds: number) => void): void;
   onPrefs(cb: (prefs: Prefs) => void): void;
+  /** Something changed in another window (the player, or fullscreen on another monitor). */
+  onSettings(cb: (settings: Settings) => void): void;
 
   // last.fm track info + love
   onTrackInfo(cb: (info: TrackInfo | null) => void): void;
@@ -298,6 +317,12 @@ export interface CinnamonApi {
   windowMinimize(): void;
   windowClose(): void;
   toggleFullscreen(): void;
+  /** Moves fullscreen to the next monitor, then to all of them. */
+  nextMonitor(): void;
+  /** With fullscreen on every monitor, moves the title and lyrics to the next one. */
+  nextTextMonitor(): void;
+  /** Shows a visualizer in every window without saving it as the chosen one. */
+  showVisualizer(id: string): void;
   onFullscreen(cb: (isFullscreen: boolean) => void): void;
 
   // mini player
