@@ -27,6 +27,7 @@ import { fetchLyrics } from "./lyrics";
 import { DiscordPresence, DEFAULT_DISCORD_APP_ID } from "./discord";
 import { isJuiceWrld, juiceWrldCoverUrl } from "./juicewrld";
 import { cleanTitle } from "./match";
+import { CoverFallback } from "./cover";
 import { Updater } from "./updater";
 import { SleepTimer } from "./sleep";
 import { setHotkeys } from "./hotkeys";
@@ -169,13 +170,25 @@ let lyricsSeq = 0;
 /** Whether the last lyrics lookup had the track length to match against. */
 let lyricsHadDuration = false;
 
-// Cover-art fallback: some albums (e.g. animated/motion artwork) give SMTC no
-// thumbnail, so if none arrives shortly after a track starts, pull the static
-// cover from the iTunes catalog instead.
-let artTrack = ""; // composite artist|track key for change detection
-let artTitle = ""; // bare title, since artwork events carry only the title
-let artReceived = false;
-let artFallbackTimer: NodeJS.Timeout | null = null;
+// Some albums (e.g. animated artwork) and radio give no cover, so look one up.
+const coverFallback = new CoverFallback(
+  async (s) => {
+    const url = await coverForTrack(s.artist || "", cleanTitle(s.track!), s.album || "");
+    return url && (await imageDataUrl(url));
+  },
+  (track, dataUrl) => {
+    lastArtwork = { track, dataUrl };
+    broadcast("cinnamon:artwork", lastArtwork);
+  }
+);
+
+/** Fetched here so a failed download can be retried rather than showing nothing. */
+async function imageDataUrl(url: string): Promise<string> {
+  const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+  if (!res.ok) throw new Error(`cover download failed: ${res.status}`);
+  const type = res.headers.get("content-type")?.split(";")[0] || "image/jpeg";
+  return `data:${type};base64,${Buffer.from(await res.arrayBuffer()).toString("base64")}`;
+}
 
 function send(channel: string, payload: unknown) {
   win?.webContents.send(channel, payload);
@@ -494,28 +507,6 @@ function registerHotkeys() {
   });
 }
 
-function maybeScheduleCoverFallback(state: NowPlaying) {
-  const key = `${state.artist}|${state.track}`;
-  if (!state.track || key === artTrack) return;
-  artTrack = key;
-  artTitle = state.track;
-  artReceived = false;
-  if (artFallbackTimer) clearTimeout(artFallbackTimer);
-
-  const track = state.track;
-  const artist = state.artist || "";
-  const album = state.album || "";
-  artFallbackTimer = setTimeout(async () => {
-    if (artReceived || artTrack !== key) return; // SMTC provided one after all
-    const url = await coverForTrack(artist, track, album);
-    if (url && artTrack === key && !artReceived) {
-      const art = { track, dataUrl: url };
-      lastArtwork = art;
-      broadcast("cinnamon:artwork", art);
-    }
-  }, 2500);
-}
-
 async function updateDiscordForTrack(playing: NowPlaying) {
   if (!discord) return;
   const state = presenceState(playing);
@@ -566,7 +557,7 @@ function startSidecar() {
         scrobbler?.onState(scrobbleState(event));
         sleep?.onState(event);
         onTrackForLyrics(event);
-        maybeScheduleCoverFallback(event);
+        coverFallback.onState(event);
         if (trackChanged) {
           rebuildTray(); // refresh the "now playing" label in the tray menu
           tray?.setToolTip(
@@ -581,7 +572,7 @@ function startSidecar() {
         break;
       }
       case "artwork": {
-        if (event.track === artTitle) artReceived = true;
+        coverFallback.onCover(event.track);
         const art = {
           track: event.track,
           dataUrl: `data:${event.contentType.split(",")[0]};base64,${event.dataB64}`,
@@ -859,6 +850,9 @@ app.whenReady().then(() => {
     send("cinnamon:scrobble", scrobbler!.status());
     send("cinnamon:update", updater!.current);
     send("cinnamon:sleep", sleep!.status);
+    // The first song can be reported before the page is ready to hear it.
+    if (lastState) send("cinnamon:state", lastState);
+    if (lastArtwork) send("cinnamon:artwork", lastArtwork);
     if (lastLyrics) send("cinnamon:lyrics", lastLyrics);
     if (lastTrackInfo) send("cinnamon:track-info", lastTrackInfo);
   });

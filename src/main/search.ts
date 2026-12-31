@@ -55,50 +55,54 @@ export async function searchCatalog(term: string): Promise<SearchResult[]> {
   return out;
 }
 
-/** Best-effort catalog lookup for a now-playing track: cover URL + deep link. */
-export async function lookupTrack(
-  artist: string,
-  track: string,
-  album: string
-): Promise<{ artworkUrl: string | null; trackViewUrl: string | null }> {
-  const term = `${artist} ${track}`.trim();
-  const miss = { artworkUrl: null, trackViewUrl: null };
-  if (!term) return miss;
-  try {
-    // A wide result set matters: the right track is often not in the top few
-    // (e.g. "Mac Miller Wings" surfaces features/other albums first).
-    const params = new URLSearchParams({ term, entity: "song", limit: "25" });
-    const res = await fetch(`${ENDPOINT}?${params.toString()}`);
-    if (!res.ok) return miss;
-    const data = await res.json();
-    const results: any[] = data.results || [];
-    // Only accept a hit that genuinely matches this track+artist.
-    const valid = results.filter((r) =>
-      titleArtistMatch(track, artist, r.trackName || "", r.artistName || "")
-    );
-    if (valid.length === 0) return miss;
-    const hit =
-      valid.find(
-        (r) =>
-          album &&
-          (r.collectionName || "").toLowerCase() === album.toLowerCase()
-      ) || valid[0];
-    return {
-      artworkUrl: hit.artworkUrl100
-        ? hit.artworkUrl100.replace("100x100bb", "600x600bb")
-        : null,
-      trackViewUrl: hit.trackViewUrl || null,
-    };
-  } catch {
-    return miss;
+interface CatalogHit {
+  artworkUrl: string | null;
+  trackViewUrl: string | null;
+}
+const MISS: CatalogHit = { artworkUrl: null, trackViewUrl: null };
+
+/** Recent lookups: Discord and the cover ask for the same song, and Apple limits requests. */
+const lookups = new Map<string, Promise<CatalogHit>>();
+
+function findTrack(artist: string, track: string, album: string): Promise<CatalogHit> {
+  const key = JSON.stringify([artist, track, album]);
+  let hit = lookups.get(key);
+  if (!hit) {
+    hit = queryTrack(artist, track, album);
+    lookups.set(key, hit);
+    hit.catch(() => lookups.delete(key)); // failed, so the next ask tries again
+    if (lookups.size > 50) lookups.delete(lookups.keys().next().value!);
   }
+  return hit;
 }
 
-/** Cover URL only (SMTC artwork fallback). */
-export async function coverForTrack(
-  artist: string,
-  track: string,
-  album: string
-): Promise<string | null> {
-  return (await lookupTrack(artist, track, album)).artworkUrl;
+/** Best-effort catalog lookup for a now-playing track: cover URL + deep link. */
+export async function lookupTrack(artist: string, track: string, album: string): Promise<CatalogHit> {
+  return findTrack(artist, track, album).catch(() => MISS);
+}
+
+/** Cover URL, or null when the catalog has none. Throws when it couldn't be asked. */
+export async function coverForTrack(artist: string, track: string, album: string): Promise<string | null> {
+  return (await findTrack(artist, track, album)).artworkUrl;
+}
+
+async function queryTrack(artist: string, track: string, album: string): Promise<CatalogHit> {
+  const term = `${artist} ${track}`.trim();
+  if (!term) return MISS;
+  // A wide result set matters: the right track is often not in the top few
+  // (e.g. "Mac Miller Wings" surfaces features/other albums first).
+  const params = new URLSearchParams({ term, entity: "song", limit: "25" });
+  const res = await fetch(`${ENDPOINT}?${params.toString()}`, { signal: AbortSignal.timeout(10000) });
+  if (!res.ok) throw new Error(`lookup failed: ${res.status}`);
+  const data = await res.json();
+  const results: any[] = data.results || [];
+  // Only accept a hit that genuinely matches this track+artist.
+  const valid = results.filter((r) => titleArtistMatch(track, artist, r.trackName || "", r.artistName || ""));
+  if (valid.length === 0) return MISS;
+  const hit =
+    valid.find((r) => album && (r.collectionName || "").toLowerCase() === album.toLowerCase()) || valid[0];
+  return {
+    artworkUrl: hit.artworkUrl100 ? hit.artworkUrl100.replace("100x100bb", "600x600bb") : null,
+    trackViewUrl: hit.trackViewUrl || null,
+  };
 }

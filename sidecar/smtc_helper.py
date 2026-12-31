@@ -82,12 +82,50 @@ def choose_session(candidates, pref, last_source, current_source):
     return src, sess
 
 
+async def read_cover(thumbnail):
+    """The cover's bytes (empty if it isn't ready) and content type."""
+    stream = await thumbnail.open_read_async()
+    try:
+        size = stream.size
+        if size == 0:
+            return b"", ""
+        buf = Buffer(size)
+        await stream.read_async(buf, size, 0)
+        if buf.length < size:
+            return b"", ""  # still being written
+        data = bytearray(size)
+        with DataReader.from_buffer(buf) as reader:
+            reader.read_bytes(data)
+        return bytes(data), stream.content_type
+    finally:
+        stream.close()
+
+
+def is_placeholder(data, content_type):
+    """
+    Apple Music's grey music note, given while it loads the real cover: a 3 KB
+    PNG, where real covers are far bigger. Skipping it lets the app look one up.
+    """
+    return content_type.startswith("image/png") and len(data) < 8000
+
+
+# After a track starts, its cover is read again on this many polls, since the
+# player can swap in the real one late.
+COVER_CHECKS = 10
+# How many of those a doubtful cover is held back for: one identical to the last
+# track's, or any on radio, where a new song starts with the station's logo.
+COVER_HOLD = 2
+
+
 class SmtcBridge:
     def __init__(self):
         self.manager = None
-        self.current_track = None
-        self.artwork_track = None      # track whose artwork we've already sent
-        self.artwork_attempts = 0
+        self.current_track = None      # (title, artist, album) as the player gives them
+        self.cover = None              # the cover last sent, as bytes
+        self.cover_sent = False        # sent one for the current track
+        self.cover_polls = 0           # polls since the track started
+        self.cover_errors = 0
+        self.cover_album = None
         self.is_playing = False
         self.session = None            # the followed session (for commands)
         self.source = None             # "apple" | "spotify"
@@ -185,10 +223,14 @@ class SmtcBridge:
                         album = right.strip()
                     break
 
-        if title != self.current_track:
-            self.current_track = title
-            self.artwork_track = None
-            self.artwork_attempts = 0
+        # Not the title alone: radio and playlists can follow one song with
+        # another of the same name.
+        key = (title, raw_artist, props.album_title or "")
+        if key != self.current_track:
+            self.current_track = key
+            self.cover_sent = False
+            self.cover_polls = 0
+            self.cover_errors = 0
 
         emit({
             "type": "state",
@@ -205,33 +247,48 @@ class SmtcBridge:
         })
         self.is_playing = is_playing
 
-        # Artwork: fetch independently of the state emit, retry a few times, and
-        # deliver an immutable base64 snapshot so nothing is shared across the wire.
-        if not props.thumbnail:
-            self.artwork_track = title
-        elif self.artwork_track != title and self.artwork_attempts < 3:
-            try:
-                stream = await props.thumbnail.open_read_async()
-                size = stream.size
-                if size > 0:
-                    buf = Buffer(size)
-                    await stream.read_async(buf, size, 0)
-                    with DataReader.from_buffer(buf) as reader:
-                        data = bytearray(size)
-                        reader.read_bytes(data)
-                    stream.close()
-                    emit({
-                        "type": "artwork",
-                        "track": title,
-                        "dataB64": base64.b64encode(bytes(data)).decode("ascii"),
-                        "contentType": stream.content_type,
-                    })
-                    self.artwork_track = title
-            except Exception as e:
-                self.artwork_attempts += 1
-                log(f"artwork fetch error (attempt {self.artwork_attempts}): {e}")
-                if self.artwork_attempts >= 3:
-                    self.artwork_track = title
+        # Radio has no length. The first song needn't wait: its cover has settled.
+        radio = duration <= 0 and self.source == "apple" and self.cover is not None
+        await self.send_cover(props.thumbnail, title, (artist, album), radio)
+
+    async def send_cover(self, thumbnail, title, album, radio=False):
+        """
+        Send the track's cover once the player has it.
+
+        The title changes first. For a second or two after it there can be no
+        cover, the last song's, the station's logo or a placeholder. So this
+        keeps trying until there's a real one, then checks a little longer for a
+        replacement.
+        """
+        self.cover_polls += 1
+        if self.cover_sent and self.cover_polls > COVER_CHECKS:
+            return
+        if not thumbnail:
+            return
+        try:
+            data, content_type = await read_cover(thumbnail)
+        except Exception as e:
+            self.cover_errors += 1
+            if self.cover_errors <= 3:  # it keeps trying, but needn't fill the log
+                log(f"artwork fetch error (attempt {self.cover_errors}): {e}")
+            return
+        if not data or is_placeholder(data, content_type):
+            return
+        same = data == self.cover
+        if same and self.cover_sent:
+            return
+        doubtful = radio or (same and album != self.cover_album)
+        if doubtful and not self.cover_sent and self.cover_polls <= COVER_HOLD:
+            return  # probably about to be replaced
+        emit({
+            "type": "artwork",
+            "track": title,
+            "dataB64": base64.b64encode(data).decode("ascii"),
+            "contentType": content_type,
+        })
+        self.cover = data
+        self.cover_album = album
+        self.cover_sent = True
 
     async def command(self, cmd):
         """Execute a transport command against the followed session."""

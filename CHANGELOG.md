@@ -5,6 +5,8 @@ Add a line under **Next** whenever something changes that people would notice.
 
 ## Next
 
+## 0.3.0 (2026-12-31)
+
 - Fullscreen on any monitor, or all of them. Pick one in Settings → Fullscreen Layout, or press M in
   fullscreen. The player stays usable when fullscreen is on another monitor.
 - With fullscreen on every monitor, the title and lyrics show on just one. Press T to move them.
@@ -12,6 +14,7 @@ Add a line under **Next** whenever something changes that people would notice.
 - Visualizers no longer pulse to music without drums.
 - Lyrics with Apple Music no longer run late at the start of a song or after resuming.
 - Word-by-word highlighting follows syllables and the song's own pace, and starts each line on time.
+- Album covers no longer go missing now and then on radio and in playlists, or show the last song's.
 
 ## 0.2.0 (2026-12-24)
 
